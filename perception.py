@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 class Percept:
     human_dist: float | None = None      # metres, closest person to the end-effector
     objects: dict = field(default_factory=dict)   # class -> xyz in base frame
+    stamp: float | None = None           # time.time() of the camera frame (None = no camera)
 
 class NullPerception:
     def start(self): pass
@@ -19,7 +20,7 @@ class SimPerception:
     def latest(self, ee_pos=None):
         t = time.time() - self.t0
         d = 2.0 if t < 3 else max(0.2, 2.0 - 0.6 * (t - 3)) if t < 6 else min(2.0, 0.2 + 0.6 * (t - 6))
-        return Percept(human_dist=d, objects={"bottle": np.array([0.35, 0.1, 0.02])})
+        return Percept(human_dist=d, objects={"bottle": np.array([0.35, 0.1, 0.02])}, stamp=time.time())
     def stop(self): pass
 
 class RealSensePerception:
@@ -39,7 +40,6 @@ class RealSensePerception:
     def stop(self): self._run = False; self.pipe.stop()
     def latest(self, ee_pos=None):
         with self._lock: p = self._p
-        if ee_pos is not None and p.human_dist is not None: pass
         return p
     def _to_base(self, intr, u, v, z):
         pt = self.rs.rs2_deproject_pixel_to_point(intr, [u, v], z)
@@ -65,7 +65,7 @@ class RealSensePerception:
                     d = float(np.linalg.norm(p[:2]))    # horizontal distance to arm base (simple, conservative)
                     hum = d if hum is None else min(hum, d)
                 elif name in self.cfg["object_classes"]: objs[name] = p
-            with self._lock: self._p = Percept(hum, objs)
+            with self._lock: self._p = Percept(hum, objs, time.time())
 
 def make_perception(cfg, backend):
     if backend == "sim": return SimPerception() if cfg.get("enabled") else NullPerception()

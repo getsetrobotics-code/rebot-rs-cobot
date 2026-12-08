@@ -1,87 +1,297 @@
-"""Human-friendly cobot controller for reBot Arm B601-RS.
-   python main.py --config config.yaml           (sim by default)"""
-import argparse, time, yaml, numpy as np
+"""Human-friendly cobot controller for reBot Arm B601-RS (joint impedance inner loop + admittance outer loop).
+
+Stages (do them in this order on the real arm):
+  probe  read-only: never enables a motor. Move the arm by hand, check angles / signs / zero / TCP.
+  hold   enable and hold the start pose (gravity feed-forward). Compares measured torque with the model,
+         shows the external-torque noise floor. Push gently: the arm resists like a spring.
+  guide  hand-guiding (admittance, free float). Teach poses with 's <name>'.
+  auto   pick & place on the taught waypoints, yields to touch. Starts only after 'g'.
+
+Keys (type + Enter):  q = park & disable   x = EXIT NOW, motors stay ON holding   r = resume after FLOAT
+                      g = go (auto)        s <name> = save current pose (guide/hold)   h = help
+                      m <joint> <deg> = hold stage: move one joint's hold target (max 15 deg, 0.2 rad/s)
+Ctrl-C = q (park).  Second Ctrl-C while parking = x.
+
+  python main.py --stage probe --backend motorbridge
+  python main.py --stage hold  --backend motorbridge
+  python main.py --stage guide --backend sim --demo-touch --duration 12        (sim test)
+"""
+import argparse, os, signal, sys, threading, queue, time, yaml, numpy as np
 from dynamics import load_model
-from hardware import make_arm
+from hardware import make_arm, ArmFault
 from observer import MomentumObserver
 from admittance import Admittance
 from safety import Safety
 from perception import make_perception
 from task import PickPlace, Supervisor, Mode, Trajectory
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+POSES = os.path.join(HERE, "taught_poses.yaml")
+TASK_POSES = ["home", "above_pick", "pick", "above_place", "place"]
+deg = np.degrees
+
+
+def load_cfg(path, backend):
+    cfg = yaml.safe_load(open(path))
+    if backend: cfg["backend"] = backend
+    cfg["_taught"] = {}
+    if os.path.exists(POSES):
+        cfg["_taught"] = yaml.safe_load(open(POSES)) or {}
+        for k, v in cfg["_taught"].items(): cfg["waypoints"][k] = v
+    return cfg
+
+
+def keyboard(qu):
+    for line in sys.stdin:
+        qu.put(line.strip())
+
+
+def probe(cfg, model):
+    """Read-only. Never enables or commands a motor."""
+    arm = make_arm(cfg, model, read_only=True)
+    print("PROBE (read-only, motors stay disabled). Move each joint by hand. Ctrl-C to stop.")
+    try:
+        for j, mot in enumerate(getattr(arm, "m", [])):
+            try:
+                print(f"  joint{j+1}: limit_torque(0x700B)={mot.robstride_get_param_f32(0x700B, 300):.1f} Nm  "
+                      f"limit_cur(0x7018)={mot.robstride_get_param_f32(0x7018, 300):.1f} A")
+            except Exception as e:
+                print(f"  joint{j+1}: param read failed ({e})")
+        while True:
+            q, _, tau = arm.read()
+            raw = arm.read_raw()
+            inf = arm.info()
+            print(f"q[deg] {np.round(deg(q), 1)}  raw[deg] {np.round(deg(raw), 1)}  tau {np.round(tau, 2)}  "
+                  f"TCP[m] {np.round(model.ee_pos(q), 3)}  g(q) {np.round(model.gravity(q), 2)}  {inf}")
+            time.sleep(0.25)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        arm.close()
+
+
 def main():
-    ap = argparse.ArgumentParser(); ap.add_argument("--config", default="config.yaml")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default=os.path.join(HERE, "config.yaml"))
+    ap.add_argument("--backend", choices=["sim", "motorbridge"])
+    ap.add_argument("--stage", choices=["probe", "hold", "guide", "auto"], default="hold")
+    ap.add_argument("--speed", type=float, default=0.25, help="auto: fraction of v_max (start slow)")
+    ap.add_argument("--gravity", type=float, default=1.0,
+                    help="gravity feed-forward scale 0..1 (0 = pure PD, to verify the gravity model safely)")
+    ap.add_argument("--park-to", choices=["start", "rest"], default="start",
+                    help="where q / Ctrl-C parks before disabling: the pose at enable (default) or waypoints.rest")
     ap.add_argument("--demo-touch", action="store_true", help="sim: push joint 2 at t=4..6 s")
+    ap.add_argument("--keys", default="", help="sim/test: scripted keys 't:cmd,t:cmd' e.g. '9:q'")
     ap.add_argument("--duration", type=float, default=0)
     args = ap.parse_args()
-    cfg = yaml.safe_load(open(args.config)); n = cfg["n_joints"]; dt = 1.0 / cfg["rate_hz"]
+    cfg = load_cfg(args.config, args.backend); n = cfg["n_joints"]; dt = 1.0 / cfg["rate_hz"]
+    real = cfg["backend"] != "sim"
 
-    model = load_model(cfg); arm = make_arm(cfg, model)
-    obs = MomentumObserver(model, cfg["observer"]); adm = Admittance(cfg, n, dt)
+    if real and not cfg.get("urdf_path"):
+        sys.exit("Real arm needs urdf_path (gravity model). Refusing to run with the no-gravity fallback.")
+    model = load_model(cfg)
+    if args.stage == "probe":
+        if not real: sys.exit("probe is for the real arm: add --backend motorbridge")
+        return probe(cfg, model)
+    if args.stage == "auto" and real:
+        missing = [k for k in TASK_POSES + ["rest"] if k not in cfg["_taught"]] if not cfg["waypoints"]["taught"] else []
+        if missing: sys.exit(f"auto needs taught waypoints, missing {missing}: teach them with --stage guide")
+
+    gs = np.array(cfg["impedance"]["gravity_scale"], float)
+    grav = lambda q: model.gravity(q) * gs                       # model gravity (observer)
+    ff = lambda q: grav(q) * float(np.clip(args.gravity, 0.0, 1.0))  # feed-forward actually sent
+    kp, kd = np.array(cfg["impedance"]["kp"], float), np.array(cfg["impedance"]["kd"], float)
+    vmax = np.array(cfg["limits"]["v_max"], float); vpark = np.full(n, cfg["park"]["speed"])
+    home = np.array(cfg["waypoints"]["home"], float)
+    va = 1 - np.exp(-2 * np.pi * cfg["observer"]["vel_lowpass_hz"] * dt)
+    use_meas = real and cfg["observer"]["tau_source"] == "measured"
+
+    arm = make_arm(cfg, model)
+    obs = MomentumObserver(model, cfg["observer"], gravity_fn=grav); adm = Admittance(cfg, n, dt)
     safe = Safety(cfg); sup = Supervisor(cfg); task = PickPlace(cfg, model)
-    percep = make_perception(cfg["perception"], cfg["backend"]); percep.start()
-    kp, kd = np.array(cfg["impedance"]["kp"]), np.array(cfg["impedance"]["kd"])
-    home = np.array(cfg["waypoints"]["home"]); vmax = np.array(cfg["limits"]["v_max"])
+    pcfg = cfg["perception"]; percep = make_perception(pcfg, cfg["backend"]); percep.start()
 
-    arm.enable()
-    q, qd = arm.read()
-    q_ref, qd_ref = q.copy(), np.zeros(n)         # start from where the arm IS (no jump)
-    home_traj = None; tau_cmd = np.zeros(n); t0 = time.time(); k = 0; retargeted = False
-    print("running; Ctrl-C to stop")
+    # ---- keys + Ctrl-C ----
+    keys = queue.Queue(); threading.Thread(target=keyboard, args=(keys,), daemon=True).start()
+    scripted = sorted((float(t), c) for t, c in (s.split(":", 1) for s in args.keys.split(",") if s))
+    sigs = {"n": 0}
+    def on_sigint(*_):
+        sigs["n"] += 1
+        if sigs["n"] >= 2:
+            print("\n!! second Ctrl-C: exiting NOW, motors stay ENABLED and HOLD the last command"); os._exit(2)
+        keys.put("q")
+    signal.signal(signal.SIGINT, on_sigint)
+
+    # ---- enable at the measured pose (no jump) ----
+    q, _, _ = arm.read()
+    hold_cmd = lambda qq: (qq, np.zeros(n), kp, kd, ff(qq))
+    try:
+        arm.enable(hold_cmd)
+    except ArmFault as e:
+        percep.stop(); arm.close(); sys.exit(f"!! enable aborted: {e}")
+    q, _, _ = arm.read(); q0 = q.copy(); q_prev = q.copy(); qd = np.zeros(n)
+    q_ref, qd_ref = q.copy(), np.zeros(n); q_des = q.copy(); tau_cmd = grav(q)
+    park_target = q0 if args.park_to == "start" else np.array(cfg["waypoints"]["rest"], float)
+    state = "RUN"; started = args.stage != "auto"; park = None; home_traj = None; guide_quiet = 0.0; nudge = None; quit_now = False
+    mode, prev = (Mode.AUTO if args.stage == "auto" else Mode.HOLD), Mode.HOLD
+    log = []; t0 = time.time(); k = 0; overruns = 0; t_next = time.perf_counter()
+    print(f"[{args.stage}] enabled at q[deg]={np.round(deg(q0), 1)}  (park target {args.park_to})")
+    print("keys: q=park+disable  x=exit leaving motors ON  r=resume  g=go  s <name>=save pose" +
+          ("   -> type g + Enter to start the task" if not started else ""))
     try:
         while True:
-            t_loop = time.time()
-            q, qd = arm.read()
-            tau_ext = obs.update(q, qd, tau_cmd, dt)
+            # ---------- sense ----------
+            q, qd_m, tau_meas = arm.read()
+            if qd_m is None:                         # real arm: filtered finite difference
+                qd += va * ((q - q_prev) / dt - qd)
+            else: qd = qd_m
+            q_prev = q.copy(); g = ff(q)
+            tau_ext = obs.update(q, qd, tau_meas if use_meas else tau_cmd, dt)
+            adm.filter(tau_ext)
+            bad = arm.health()
+            if bad and "no CAN" in bad:
+                print(f"!! {bad}: cannot command the arm. Exiting, motors keep their last command."); os._exit(3)
+            if bad and state not in ("FLOAT", "PARK"):
+                print(f"!! {bad} -> FLOAT (gravity comp only). Support the arm, then 'r' to resume or 'q' to park.")
+                state = "FLOAT"
 
-            if safe.estop_needed(tau_ext):           # something is pushing HARD -> go limp
-                print("!! E-STOP: excessive external torque"); arm.send_mit(q, 0*qd, 0*kp, 2*kd, 0*q); break
+            # ---------- keys ----------
+            tt = time.time() - t0
+            while scripted and scripted[0][0] <= tt: keys.put(scripted.pop(0)[1])
+            while not keys.empty():
+                c = keys.get()
+                if c == "x":
+                    print("!! exit now: motors stay ENABLED holding the last command"); os._exit(2)
+                elif c == "q" and state != "PARK":
+                    print("parking..."); state = "PARK"; park = Trajectory(q_des, park_target, vpark); park_wait = 0.0
+                elif c == "q" and state == "PARK" and park.done:
+                    print("q again: disabling now (support the arm)"); quit_now = True
+                elif c == "r" and state == "FLOAT":
+                    q_ref, qd_ref = q.copy(), np.zeros(n); adm.reset(); obs.reset(); task.replan_from(q_ref)
+                    state = "RUN"; mode = Mode.HOLD if args.stage != "auto" else Mode.AUTO; print("resumed")
+                elif c == "g" and not started:
+                    started = True; print("task started")
+                elif c.startswith("s ") and state == "RUN":
+                    name = c.split(None, 1)[1].strip(); data = cfg["_taught"]
+                    data[name] = [round(float(v), 4) for v in q]
+                    yaml.safe_dump(data, open(POSES, "w"), default_flow_style=None)
+                    print(f"saved '{name}' = {data[name]} (deg {np.round(deg(q), 1)}) -> {POSES}")
+                elif c.startswith("m ") and args.stage == "hold" and state == "RUN":
+                    try:
+                        _, j, dd = c.split(); j = int(j) - 1; dd = float(np.clip(float(dd), -15, 15))
+                        tgt = q_ref.copy(); tgt[j] += np.radians(dd); tgt = safe.clip_q(tgt, q_ref)
+                        nudge = Trajectory(q_ref, tgt, np.full(n, 0.2)); print(f"nudge joint{j+1} {dd:+.0f} deg")
+                    except (ValueError, IndexError): print("usage: m <joint 1-6> <deg>")
+                elif c in ("h", "?"): print(__doc__)
 
-            p = percep.latest(); scale = safe.speed_scale(p.human_dist)
-            adm.filtered(tau_ext)
-            mode, prev = sup.update(adm.effective(), p.human_dist, dt, safe.stop)
+            if quit_now: break
 
-            # ---- reference generation ----
-            if mode == Mode.AUTO:
-                if prev == Mode.COMPLIANT:            # touch ended: continue from current pose, no jump
-                    q_ref = safe.clip_q(q_ref + adm.x)
-                    adm.reset(); task.replan_from(q_ref)
-                if not retargeted and p.objects and task.i == 0:
-                    retargeted = task.retarget_objects(p.objects, q)
-                out = task.step(q_ref, dt, scale)
-                if out is None: print("task done"); break
-                q_ref, qd_ref = out
-                if task.gripper_cmd is not None: arm.set_gripper(task.gripper_cmd); task.gripper_cmd = None
-            elif mode == Mode.HOLD:
-                qd_ref = np.zeros(n)                  # freeze; resumes smoothly when human leaves
-            elif mode == Mode.COMPLIANT:
-                qd_ref = np.zeros(n)                  # reference frozen, admittance offset floats freely
-            elif mode == Mode.RETURN_HOME:
-                if home_traj is None: home_traj = Trajectory(q_ref, home, vmax)
-                q_ref, qd_ref = home_traj.step(dt, max(scale, 0.3))
-                if home_traj.done:
-                    home_traj = None; sup.mode = Mode.HOLD; sup.human_close = 0; task.replan_from(q_ref)
+            # ---------- safety latches ----------
+            if state == "RUN" and safe.estop_needed(tau_ext):
+                print(f"!! E-STOP: |tau_ext| {np.round(np.abs(tau_ext), 1)} -> FLOAT. 'r' resume, 'q' park."); state = "FLOAT"
 
-            # ---- admittance (force -> motion) ----
-            x, xd = adm.step(tau_ext, compliant=(mode == Mode.COMPLIANT))
-            q_des = safe.clip_q(q_ref + x); qd_des = qd_ref + xd
+            # ---------- reference ----------
+            compliant = False; x = np.zeros(n); xd = np.zeros(n)
+            if state == "FLOAT":
+                arm.send_mit(q, np.zeros(n), 0 * kp, kd, g); q_des = q.copy(); tau_cmd = g
+            elif state == "PARK":
+                q_ref, qd_ref = park.step(dt, 1.0)
+                park_wait = park_wait + dt if park.done else 0.0
+                if park.done and park_wait > 2.0 and int(park_wait / dt) % int(2 * cfg["rate_hz"]) == 0:
+                    print(f"!! park error {np.round(deg(q - park_target), 1)} deg > 3: still holding. "
+                          "Support the arm and press q again to disable, or x to exit holding.")
+                if park.done and np.max(np.abs(q - park_target)) < np.radians(3):
+                    for _ in range(int(0.5 / dt)):
+                        arm.send_mit(park_target, np.zeros(n), kp, kd, ff(park_target)); time.sleep(dt)
+                    print("parked"); break
+            elif args.stage == "hold":
+                qd_ref = np.zeros(n)
+                if nudge is not None:
+                    q_ref, qd_ref = nudge.step(dt, 1.0)
+                    if nudge.done: nudge = None
+            elif args.stage == "guide":
+                touched = float(np.max(np.abs(adm.effective()))) > cfg["supervisor"]["contact_thr_nm"]
+                guide_quiet = 0.0 if touched else guide_quiet + dt
+                mode = Mode.COMPLIANT if touched else mode
+                if mode == Mode.COMPLIANT and guide_quiet > cfg["supervisor"]["release_time_s"]:
+                    q_ref = safe.clip_q(q_ref + adm.x, q); adm.reset(); mode = Mode.HOLD   # stay where left
+                compliant = True; qd_ref = np.zeros(n)
+            elif args.stage == "auto":
+                p = percep.latest(); hd = p.human_dist
+                if pcfg.get("enabled") and (p.stamp is None or time.time() - p.stamp > cfg["supervisor"]["percept_timeout_s"]):
+                    hd = 0.0                                      # stale camera = assume someone is close
+                scale = safe.speed_scale(hd) * args.speed
+                if not started:
+                    mode, prev = Mode.HOLD, Mode.HOLD; qd_ref = np.zeros(n)
+                else:
+                    mode, prev = sup.update(adm.effective(), hd, dt, safe.stop)
+                if mode != Mode.RETURN_HOME: home_traj = None     # never reuse a stale home trajectory
+                if not started: pass
+                elif mode == Mode.AUTO:
+                    if prev == Mode.COMPLIANT:                    # touch ended: continue from where it was left
+                        q_ref = safe.clip_q(q_ref + adm.x, q); adm.reset(); task.replan_from(q_ref)
+                    if pcfg.get("retarget") and p.objects and task.i == 0 and not getattr(task, "_rt", False):
+                        task._rt = task.retarget_objects(p.objects, q)
+                    out = task.step(q_ref, dt, scale)
+                    if out is None:
+                        print("task done -> parking"); state = "PARK"; park = Trajectory(q_des, park_target, vpark); park_wait = 0.0
+                    else:
+                        q_ref, qd_ref = out
+                        if task.gripper_cmd is not None: arm.set_gripper(task.gripper_cmd); task.gripper_cmd = None
+                elif mode in (Mode.HOLD, Mode.COMPLIANT):
+                    qd_ref = np.zeros(n)
+                elif mode == Mode.RETURN_HOME:                    # moves only once the human is out of the stop zone
+                    if home_traj is None: home_traj = Trajectory(q_ref, home, vmax)
+                    q_ref, qd_ref = home_traj.step(dt, scale)
+                    if home_traj.done:
+                        home_traj = None; sup.mode = Mode.HOLD; sup.human_close = 0; task.replan_from(q_ref)
+                compliant = mode == Mode.COMPLIANT
 
-            # ---- impedance inner loop via MIT mode ----
-            tau_ff = model.gravity(q)
-            tau_cmd = safe.clip_tau(kp * (q_des - q) + kd * (qd_des - qd) + tau_ff)
-            arm.send_mit(q_des, qd_des, kp, kd, tau_ff)
+            if state != "FLOAT":
+                # ---------- admittance (force -> motion) ----------
+                if args.stage in ("guide", "auto") and state == "RUN" and started:
+                    lo = np.minimum(safe.qmin, q) - q_ref; hi = np.maximum(safe.qmax, q) - q_ref
+                    x, xd = adm.step(compliant, lo, hi)
+                q_tgt = safe.clip_q(q_ref + x, q)
+                if state == "RUN" and safe.tracking_fault(q_tgt, q, dt):
+                    print(f"!! tracking error {np.round(deg(q_tgt - q), 1)} deg -> FLOAT"); state = "FLOAT"; continue
+                # ---------- impedance inner loop via MIT mode ----------
+                q_des = safe.torque_safe_q(q_tgt, q, g, kp)
+                qd_des = np.clip(qd_ref + xd, -vmax, vmax)
+                arm.send_mit(q_des, qd_des, kp, kd, g)
+                tau_cmd = kp * (q_des - q) + kd * (qd_des - qd) + g
 
-            # ---- sim helpers ----
-            if args.demo_touch and cfg["backend"] == "sim":
-                tt = time.time() - t0; arm.inject_torque([0, 3.0 if 4 < tt < 6 else 0, 0, 0, 0, 0])
-            if k % int(cfg["rate_hz"]) == 0:
-                print(f"t={time.time()-t0:5.1f}s mode={mode.name:11s} scale={scale:.2f} "
-                      f"|tau_ext|max={np.max(np.abs(tau_ext)):.2f} offset={np.round(x[:3],2)}")
+            # ---------- sim helpers / print / log ----------
+            if args.demo_touch and not real:
+                arm.inject_torque([0, 3.0 if 4 < tt < 6 else 0, 0, 0, 0, 0])
+            if k % int(cfg["rate_hz"] / 2) == 0:
+                line = (f"t={tt:5.1f}s {state:5s} mode={mode.name:11s} |tau_ext|={np.round(np.abs(tau_ext), 2)} "
+                        f"x={np.round(adm.x[:3], 2)}")
+                if args.stage == "hold":
+                    line += (f"\n        tau_meas={np.round(tau_meas, 2)} g_model={np.round(grav(q), 2)} "
+                             f"ff_sent={np.round(g, 2)} q[deg]={np.round(deg(q), 1)} q_err[deg]={np.round(deg(q_ref - q), 1)}")
+                print(line)
+            if k % 4 == 0:
+                log.append(np.concatenate([[tt, ["RUN", "FLOAT", "PARK"].index(state), mode.value],
+                                           q, q_des, qd, tau_meas, tau_ext, g]))
             k += 1
-            if args.duration and time.time() - t0 > args.duration: break
-            time.sleep(max(0.0, dt - (time.time() - t_loop)))
-    except KeyboardInterrupt: pass
+            if args.duration and tt > args.duration: print("duration reached"); break
+            t_next += dt; slack = t_next - time.perf_counter()
+            if slack > 0: time.sleep(slack)
+            else:
+                overruns += 1
+                if slack < -0.05: t_next = time.perf_counter()        # don't try to catch up a long stall
     finally:
-        percep.stop(); arm.disable(); print("arm disabled")
+        percep.stop()
+        if state == "PARK" or not real:
+            arm.disable(); print("motors disabled")
+        else:
+            print("!! leaving motors ENABLED (not parked). Run again (it starts holding) and press q to park.")
+        os.makedirs(os.path.join(HERE, "logs"), exist_ok=True)
+        f = os.path.join(HERE, "logs", f"{args.stage}_{cfg['backend']}_{time.strftime('%Y%m%d_%H%M%S')}.npy")
+        np.save(f, np.array(log)); print(f"log {f}  ({len(log)} rows; cols t,state,mode,q,q_des,qd,tau_meas,tau_ext,g)"
+                                          f"  overruns {overruns}/{k}")
+        arm.close()
+
 
 if __name__ == "__main__": main()
