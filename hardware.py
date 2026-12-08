@@ -151,7 +151,8 @@ class MotorBridgeArm(ArmInterface):
                if s is not None and max(s.t_mos, s.t_rotor) > self.max_temp]
         if hot: return "over temperature: " + ", ".join(hot)
         if self.status0 is not None:
-            bad = [f"joint{j+1} status {s.status_code} (was {s0})" for j, (s, s0) in enumerate(zip(st, self.status0))
+            bad = [f"joint{j+1} status {s.status_code:#04x} (was {s0:#04x}; RobStride byte: mode={s.status_code >> 6} "
+                   f"fault_bits={s.status_code & 0x3F:#04x})" for j, (s, s0) in enumerate(zip(st, self.status0))
                    if s is not None and s.status_code != s0]
             if bad: return "motor status changed: " + ", ".join(bad)
         return None

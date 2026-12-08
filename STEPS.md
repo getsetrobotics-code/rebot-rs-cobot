@@ -47,13 +47,15 @@ waiting until it settles:
 3. Read the printed `tau_meas` vs `g_model` for joints 2, 3, 4: **same sign and within ~20 %** = model OK.
    `|tau_ext|` shows the difference directly (should be small).
 4. `m 2 -15`, `m 3 -15`, `m 3 -15`, then `q` (parks back onto the rest pose and disables).
-If anything trips (tracking error, E-stop) with --gravity 0, the arm HOLDS where it is: type `q` to park.
+With --gravity 0 the external-torque E-stop is OFF (stops read as external torque); the tracking check stays on.
+If anything trips, the arm HOLDS where it is: type `q` to park. Copy the `!!` line for me.
 
 ## Step 2b: hold WITH gravity feed-forward
 ```
 $P main.py --backend motorbridge --stage hold
 ```
 Same nudges. Now `q_err` should be ~0-1 deg and `|tau_ext|` small with nobody touching.
+(Back to normal here: the E-stop is on again with --gravity 1.)
 Note the largest `|tau_ext|` per joint at rest: that is the noise floor. `admittance.deadband` should be
 about 1.5x it. Push the arm gently: it resists like a spring and `tau_ext` shows the push with the right sign.
 

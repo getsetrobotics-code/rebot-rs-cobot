@@ -135,7 +135,12 @@ def main():
     state = "RUN"; started = args.stage != "auto"; park = None; home_traj = None; guide_quiet = 0.0; nudge = None; quit_now = False; q_float = None
     mode, prev = (Mode.AUTO if args.stage == "auto" else Mode.HOLD), Mode.HOLD
     log = []; t0 = time.time(); k = 0; overruns = 0; t_next = time.perf_counter()
-    print(f"[{args.stage}] enabled at q[deg]={np.round(deg(q0), 1)}  (park target {args.park_to})")
+    estop_on = args.gravity >= 1.0
+    if not estop_on:
+        print("note: --gravity < 1 -> external-torque E-stop OFF (the stops/friction carry the arm and read as "
+              "external torque). Tracking-error check and torque clamp stay on.")
+    print(f"[{args.stage}] enabled at q[deg]={np.round(deg(q0), 1)}  (park target {args.park_to})  "
+          f"status {arm.info().get('status')}")
     print("keys: q=park+disable  x=exit leaving motors ON  r=resume  g=go  s <name>=save pose" +
           ("   -> type g + Enter to start the task" if not started else ""))
     try:
@@ -187,7 +192,7 @@ def main():
             if quit_now: break
 
             # ---------- safety latches ----------
-            if state == "RUN" and safe.estop_needed(tau_ext):
+            if state == "RUN" and estop_on and safe.estop_needed(tau_ext):
                 print(f"!! E-STOP: |tau_ext| {np.round(np.abs(tau_ext), 1)} -> FLOAT. 'r' resume, 'q' park."); state = "FLOAT"
 
             # ---------- reference ----------
@@ -278,8 +283,10 @@ def main():
                              f"ff_sent={np.round(g, 2)} q[deg]={np.round(deg(q), 1)} q_err[deg]={np.round(deg(q_ref - q), 1)}")
                 print(line)
             if k % 4 == 0:
+                inf = arm.info(); stc = [s if s is not None else -1 for s in inf.get("status", [-1] * n)]
+                tmp = [s if s is not None else -1 for s in inf.get("temp", [-1] * n)]
                 log.append(np.concatenate([[tt, ["RUN", "FLOAT", "PARK"].index(state), mode.value],
-                                           q, q_des, qd, tau_meas, tau_ext, g]))
+                                           q, q_des, qd, tau_meas, tau_ext, g, stc, tmp]))
             k += 1
             if args.duration and tt > args.duration: print("duration reached"); break
             t_next += dt; slack = t_next - time.perf_counter()
@@ -295,7 +302,7 @@ def main():
             print("!! leaving motors ENABLED (not parked). Run again (it starts holding) and press q to park.")
         os.makedirs(os.path.join(HERE, "logs"), exist_ok=True)
         f = os.path.join(HERE, "logs", f"{args.stage}_{cfg['backend']}_{time.strftime('%Y%m%d_%H%M%S')}.npy")
-        np.save(f, np.array(log)); print(f"log {f}  ({len(log)} rows; cols t,state,mode,q,q_des,qd,tau_meas,tau_ext,g)"
+        np.save(f, np.array(log)); print(f"log {f}  ({len(log)} rows; cols t,state,mode,q,q_des,qd,tau_meas,tau_ext,g,status,temp)"
                                           f"  overruns {overruns}/{k}")
         arm.close()
 
