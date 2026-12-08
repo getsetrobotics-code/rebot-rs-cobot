@@ -132,7 +132,7 @@ def main():
     q, _, _ = arm.read(); q0 = q.copy(); q_prev = q.copy(); qd = np.zeros(n)
     q_ref, qd_ref = q.copy(), np.zeros(n); q_des = q.copy(); tau_cmd = grav(q)
     park_target = q0 if args.park_to == "start" else np.array(cfg["waypoints"]["rest"], float)
-    state = "RUN"; started = args.stage != "auto"; park = None; home_traj = None; guide_quiet = 0.0; nudge = None; quit_now = False
+    state = "RUN"; started = args.stage != "auto"; park = None; home_traj = None; guide_quiet = 0.0; nudge = None; quit_now = False; q_float = None
     mode, prev = (Mode.AUTO if args.stage == "auto" else Mode.HOLD), Mode.HOLD
     log = []; t0 = time.time(); k = 0; overruns = 0; t_next = time.perf_counter()
     print(f"[{args.stage}] enabled at q[deg]={np.round(deg(q0), 1)}  (park target {args.park_to})")
@@ -168,7 +168,7 @@ def main():
                     print("q again: disabling now (support the arm)"); quit_now = True
                 elif c == "r" and state == "FLOAT":
                     q_ref, qd_ref = q.copy(), np.zeros(n); adm.reset(); obs.reset(); task.replan_from(q_ref)
-                    state = "RUN"; mode = Mode.HOLD if args.stage != "auto" else Mode.AUTO; print("resumed")
+                    state = "RUN"; q_float = None; mode = Mode.HOLD if args.stage != "auto" else Mode.AUTO; print("resumed")
                 elif c == "g" and not started:
                     started = True; print("task started")
                 elif c.startswith("s ") and state == "RUN":
@@ -193,7 +193,12 @@ def main():
             # ---------- reference ----------
             compliant = False; x = np.zeros(n); xd = np.zeros(n)
             if state == "FLOAT":
-                arm.send_mit(q, np.zeros(n), 0 * kp, kd, g); q_des = q.copy(); tau_cmd = g
+                if args.gravity < 1.0:                    # gravity not trusted yet: hold where the fault happened
+                    if q_float is None: q_float = q.copy()
+                    arm.send_mit(q_float, np.zeros(n), kp, kd, g); q_des = q_float.copy()
+                else:                                     # verified gravity: float (gravity comp + damping)
+                    arm.send_mit(q, np.zeros(n), 0 * kp, kd, g); q_des = q.copy()
+                tau_cmd = g
             elif state == "PARK":
                 q_ref, qd_ref = park.step(dt, 1.0)
                 park_wait = park_wait + dt if park.done else 0.0
