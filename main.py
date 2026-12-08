@@ -108,6 +108,8 @@ def main():
 
     arm = make_arm(cfg, model)
     obs = MomentumObserver(model, cfg["observer"], gravity_fn=grav); adm = Admittance(cfg, n, dt)
+    if args.stage == "auto" and "deadband_auto" in cfg["admittance"]:
+        adm.db = np.array(cfg["admittance"]["deadband_auto"], float)
     safe = Safety(cfg); sup = Supervisor(cfg); task = PickPlace(cfg, model)
     pcfg = cfg["perception"]; percep = make_perception(pcfg, cfg["backend"]); percep.start()
 
@@ -129,6 +131,11 @@ def main():
         arm.enable(hold_cmd)
     except ArmFault as e:
         percep.stop(); arm.close(); sys.exit(f"!! enable aborted: {e}")
+    temps = [x for x in arm.info().get("temp", []) if x is not None]
+    tmax0 = cfg.get("hardware", {}).get("start_temp_max_c", 50)
+    if real and temps and max(temps) > tmax0:
+        arm.disable(); percep.stop(); arm.close()
+        sys.exit(f"!! motors too hot to start ({temps} C > {tmax0} C). Disabled again at the start pose; let them cool.")
     q, _, _ = arm.read(); q0 = q.copy(); q_prev = q.copy(); qd = np.zeros(n)
     q_ref, qd_ref = q.copy(), np.zeros(n); q_des = q.copy(); tau_cmd = grav(q)
     park_target = q0 if args.park_to == "start" else np.array(cfg["waypoints"]["rest"], float)
@@ -156,7 +163,10 @@ def main():
             bad = arm.health()
             if bad and "no CAN" in bad:
                 print(f"!! {bad}: cannot command the arm. Exiting, motors keep their last command."); os._exit(3)
-            if bad and state not in ("FLOAT", "PARK"):
+            if bad and "temperature" in bad and state != "PARK":
+                print(f"!! {bad} -> PARK + disable so the motors can cool on the stops")
+                state = "PARK"; park = Trajectory(q_des, park_target, vpark); park_wait = 0.0
+            elif bad and state not in ("FLOAT", "PARK"):
                 print(f"!! {bad} -> FLOAT (gravity comp only). Support the arm, then 'r' to resume or 'q' to park.")
                 state = "FLOAT"
 

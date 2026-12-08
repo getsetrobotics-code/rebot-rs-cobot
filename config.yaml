@@ -17,7 +17,8 @@ hardware:                     # used when backend = motorbridge
   models: ["rs-06", "rs-06", "rs-06", "rs-00", "rs-00", "rs-00"]
   sign:   [1, 1, 1, 1, 1, 1]          # VERIFY in step 1 (Seeed default = +1 for all)
   offset: [0, 0, 0, 0, 0, 0]          # rad, motor reading when the joint is at URDF zero; VERIFY in step 1
-  max_temp_c: 65
+  max_temp_c: 65                    # above -> park + disable (not float: holding keeps heating the elbow)
+  start_temp_max_c: 50              # hotter than this at enable -> disable again, let it cool
   enable_check_deg: 3.0               # abort start-up if a joint moves more than this while enabling
   motor_torque_limit: false           # true = also write tau_max to each motor (RobStride param 0x700B, RAM only)
 
@@ -44,6 +45,7 @@ admittance:
   K_auto: [25, 25, 20, 10, 8, 6]          # pulls back to the task path when not touched
   K_free: 0.0                             # 0 = free float while hand-guiding
   x_max: 1.2                              # max offset (rad)
+  deadband_auto: [1.6, 1.6, 1.9, 0.8, 0.35, 0.5]   # auto stage: PD fighting gearbox stiction reads as up to 1.4/1.5/1.7 Nm
   deadband: [0.6, 0.7, 0.7, 0.2, 0.15, 0.1]   # Nm ignored; > model residual off the stops (step 2b: 0.26/0.57/0.06)
   lowpass_hz: 8.0
 
