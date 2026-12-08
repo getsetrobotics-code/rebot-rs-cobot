@@ -38,11 +38,16 @@ A joint that is not ~0 on its rest/zero mark -> set `hardware.offset` (rad). Do 
 ```
 $P main.py --backend motorbridge --stage hold --gravity 0
 ```
-Enables joint 6 -> 1 at the measured pose (aborts + disables if anything moves > 3 deg). Then type:
-`m 3 15` (elbow up 15 deg, gripper rises) and wait, then `m 2 15`. With gravity off the arm sags a few
-degrees. That is expected. Compare the printed `tau_meas` with `g_model` for joints 2, 3, 4:
-**same sign and within ~20 %** = the gravity model is right. Opposite sign -> stop (q) and report.
-`m 2 -15`, `m 3 -15`, then `q` to park.
+Enables joint 6 -> 1 at the measured pose (aborts + disables if anything moves > 3 deg). Nothing should move.
+At rest the stops carry the arm, so tau_meas ~ 0 there: compare only after lifting. Type, one at a time,
+waiting until it settles:
+1. `m 3 15`, then `m 3 15` again: elbow target +30 deg. Without gravity support the forearm sags about
+   13 deg below the target (`q_err` j3 ~10-15): expected.
+2. `m 2 15`: shoulder forward (gripper stays above the rest height because the elbow is up).
+3. Read the printed `tau_meas` vs `g_model` for joints 2, 3, 4: **same sign and within ~20 %** = model OK.
+   `|tau_ext|` shows the difference directly (should be small).
+4. `m 2 -15`, `m 3 -15`, `m 3 -15`, then `q` (parks back onto the rest pose and disables).
+If anything trips (tracking error, E-stop) with --gravity 0, the arm HOLDS where it is: type `q` to park.
 
 ## Step 2b: hold WITH gravity feed-forward
 ```
