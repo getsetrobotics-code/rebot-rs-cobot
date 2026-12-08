@@ -1,0 +1,55 @@
+# ---------- reBot Arm B601-RS cobot config ----------
+backend: sim            # sim | motorbridge
+rate_hz: 200
+n_joints: 6
+urdf_path: ""           # path to the B601-RS URDF from the Seeed/Pinocchio repo ("" = numpy fallback model)
+ee_frame: "end_link"    # end-effector frame name in the URDF
+
+limits:
+  q_min: [-2.8, -0.1, -0.1, -2.8, -1.5, -2.8]    # rad  (EDIT to your real limits)
+  q_max: [ 2.8,  3.0,  3.0,  2.8,  1.5,  2.8]
+  v_max: [ 0.8,  0.8,  0.8,  1.2,  1.2,  1.5]    # rad/s autonomous speed
+  v_comp_max: 0.6                                 # rad/s while hand-guided (slow & safe)
+  tau_max: [20, 20, 12, 5, 5, 3]                  # Nm hard clip (< motor rating!)
+
+# Inner loop = joint IMPEDANCE (motor MIT mode):  tau = kp(q*-q) + kd(qd*-qd) + g(q)
+impedance:
+  kp: [40, 40, 30, 15, 10, 8]
+  kd: [2.0, 2.0, 1.5, 0.8, 0.5, 0.4]
+
+# Outer loop = ADMITTANCE:  M x'' + D x' + K x = tau_ext   (x = compliance offset, rad)
+admittance:
+  M: [0.6, 0.6, 0.4, 0.15, 0.1, 0.08]     # virtual inertia
+  D: [4.0, 4.0, 3.0, 1.0, 0.8, 0.6]       # virtual damping  (higher = heavier/slower feel)
+  K_auto: [25, 25, 20, 10, 8, 6]          # pulls back to the task path when not touched
+  K_free: 0.0                             # 0 = free float while hand-guiding
+  x_max: 1.2                              # max offset (rad)
+  deadband: [0.6, 0.6, 0.4, 0.2, 0.15, 0.1]   # Nm ignored (friction/model error)
+  lowpass_hz: 8.0
+
+observer:                      # momentum observer for external torque (no F/T sensor needed)
+  gain: 40.0
+  friction_viscous: [0.3, 0.3, 0.2, 0.05, 0.05, 0.03]
+  friction_coulomb: [0.4, 0.4, 0.3, 0.1, 0.1, 0.05]
+
+supervisor:
+  contact_thr_nm: 1.0          # touch detected above deadband
+  release_time_s: 1.5          # no touch this long -> resume task
+  stop_dist_m: 0.35            # human closer than this -> hold still
+  slow_dist_m: 1.00            # between stop & slow -> linear speed scaling
+  return_home_on_human_s: 8.0  # human stays in stop zone this long -> go home
+  estop_tau_ratio: 0.95        # |tau_ext| beyond this * tau_max -> disable
+
+waypoints:                     # joint-space fallbacks (rad) - TEACH THESE with hand-guiding
+  home:        [0.0, 0.3, 0.8, 0.0, 0.5, 0.0]
+  above_pick:  [0.4, 0.9, 1.3, 0.0, 0.6, 0.0]
+  pick:        [0.4, 1.1, 1.5, 0.0, 0.6, 0.0]
+  above_place: [-0.5, 0.9, 1.3, 0.0, 0.6, 0.0]
+  place:       [-0.5, 1.1, 1.5, 0.0, 0.6, 0.0]
+
+perception:
+  enabled: false               # true on real hardware w/ RealSense + ultralytics
+  model: yolov8n.pt
+  human_class: person
+  object_classes: [bottle, cup, cell phone]
+  cam_to_base: [[1,0,0,0.4],[0,-1,0,0.0],[0,0,-1,0.6],[0,0,0,1]]   # CALIBRATE (hand-eye)

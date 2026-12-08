@@ -1,0 +1,6 @@
+numpy
+pyyaml
+pin            # Pinocchio (pip name: pin)
+ultralytics    # YOLO (perception)
+pyrealsense2   # Intel RealSense depth camera
+# motorbridge  # Seeed's motor SDK (install per the reBot wiki)
