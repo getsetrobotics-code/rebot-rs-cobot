@@ -61,7 +61,7 @@ class Supervisor:
         s = cfg["supervisor"]; self.cfg = s
         self.mode = Mode.AUTO; self.quiet = 0.0; self.human_close = 0.0
     def update(self, tau_eff, human_dist, dt, stop_dist):
-        touched = float(np.max(np.abs(tau_eff))) > self.cfg["contact_thr_nm"]
+        touched = bool(np.any(np.abs(tau_eff) > np.asarray(self.cfg["contact_thr_nm"])))
         close = human_dist is not None and human_dist < stop_dist
         self.human_close = self.human_close + dt if close else 0.0
         prev = self.mode

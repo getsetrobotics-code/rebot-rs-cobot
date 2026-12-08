@@ -36,7 +36,7 @@ impedance:
 # Outer loop = ADMITTANCE:  M x'' + D x' + K x = tau_ext   (x = compliance offset, rad)
 admittance:
   M: [0.6, 0.6, 0.4, 0.15, 0.1, 0.08]     # virtual inertia
-  D: [4.0, 4.0, 3.0, 1.0, 0.8, 0.6]       # virtual damping  (higher = heavier/slower feel)
+  D: [3.0, 3.0, 2.2, 0.8, 0.6, 0.5]       # virtual damping (higher = heavier). Step 3: 4/4/3 felt heavy
   K_auto: [25, 25, 20, 10, 8, 6]          # pulls back to the task path when not touched
   K_free: 0.0                             # 0 = free float while hand-guiding
   x_max: 1.2                              # max offset (rad)
@@ -52,7 +52,7 @@ observer:                      # momentum observer for external torque (no F/T s
   coulomb_vel: 0.1             # rad/s smoothing of the Coulomb sign (finite-difference velocity is noisy)
 
 supervisor:
-  contact_thr_nm: 1.0          # touch detected above deadband
+  contact_thr_nm: [0.7, 0.7, 0.7, 0.4, 0.3, 0.3]   # Nm above deadband = touch (per joint; was 1.0 for all)
   release_time_s: 1.5          # no touch this long -> resume task
   stop_dist_m: 0.35            # human closer than this -> hold still
   slow_dist_m: 1.00            # between stop & slow -> linear speed scaling

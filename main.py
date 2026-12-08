@@ -227,7 +227,7 @@ def main():
                     q_ref, qd_ref = nudge.step(dt, 1.0)
                     if nudge.done: nudge = None
             elif args.stage == "guide":
-                touched = float(np.max(np.abs(adm.effective()))) > cfg["supervisor"]["contact_thr_nm"]
+                touched = bool(np.any(np.abs(adm.effective()) > np.asarray(cfg["supervisor"]["contact_thr_nm"])))
                 guide_quiet = 0.0 if touched else guide_quiet + dt
                 mode = Mode.COMPLIANT if touched else mode
                 if mode == Mode.COMPLIANT and guide_quiet > cfg["supervisor"]["release_time_s"]:
