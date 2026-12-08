@@ -31,7 +31,7 @@ limits:
 impedance:
   kp: [40, 40, 30, 15, 10, 8]
   kd: [2.0, 2.0, 1.5, 0.8, 0.5, 0.4]
-  gravity_scale: [1.0, 0.98, 0.98, 1.0, 1.0, 1.0]  # Seeed's measured tau_scale for this arm
+  gravity_scale: [1.0, 0.85, 1.11, 1.06, 1.0, 1.0]  # fitted on this arm, step 2b 2026-12-08 (Seeed default was 0.98)
 
 # Outer loop = ADMITTANCE:  M x'' + D x' + K x = tau_ext   (x = compliance offset, rad)
 admittance:
@@ -40,7 +40,7 @@ admittance:
   K_auto: [25, 25, 20, 10, 8, 6]          # pulls back to the task path when not touched
   K_free: 0.0                             # 0 = free float while hand-guiding
   x_max: 1.2                              # max offset (rad)
-  deadband: [0.6, 0.6, 0.4, 0.2, 0.15, 0.1]   # Nm ignored (friction/model error) - RE-TUNE from step 2 noise
+  deadband: [0.6, 0.6, 0.7, 0.2, 0.15, 0.1]   # Nm ignored; > model residual off the stops (step 2b: 0.26/0.57/0.06)
   lowpass_hz: 8.0
 
 observer:                      # momentum observer for external torque (no F/T sensor needed)

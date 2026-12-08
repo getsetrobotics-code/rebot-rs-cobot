@@ -132,7 +132,7 @@ def main():
     q, _, _ = arm.read(); q0 = q.copy(); q_prev = q.copy(); qd = np.zeros(n)
     q_ref, qd_ref = q.copy(), np.zeros(n); q_des = q.copy(); tau_cmd = grav(q)
     park_target = q0 if args.park_to == "start" else np.array(cfg["waypoints"]["rest"], float)
-    state = "RUN"; started = args.stage != "auto"; park = None; home_traj = None; guide_quiet = 0.0; nudge = None; quit_now = False; q_float = None
+    state = "RUN"; started = args.stage != "auto"; park = None; home_traj = None; guide_quiet = 0.0; nudge = None; quit_now = False; q_float = None; guide_follow = False
     mode, prev = (Mode.AUTO if args.stage == "auto" else Mode.HOLD), Mode.HOLD
     log = []; t0 = time.time(); k = 0; overruns = 0; t_next = time.perf_counter()
     estop_on = args.gravity >= 1.0
@@ -233,6 +233,7 @@ def main():
                 if mode == Mode.COMPLIANT and guide_quiet > cfg["supervisor"]["release_time_s"]:
                     q_ref = safe.clip_q(q_ref + adm.x, q); adm.reset(); mode = Mode.HOLD   # stay where left
                 compliant = True; qd_ref = np.zeros(n)
+                guide_follow = mode == Mode.COMPLIANT     # only follow force after a real touch (no drift on model bias)
             elif args.stage == "auto":
                 p = percep.latest(); hd = p.human_dist
                 if pcfg.get("enabled") and (p.stamp is None or time.time() - p.stamp > cfg["supervisor"]["percept_timeout_s"]):
@@ -266,7 +267,7 @@ def main():
 
             if state != "FLOAT":
                 # ---------- admittance (force -> motion) ----------
-                if args.stage in ("guide", "auto") and state == "RUN" and started:
+                if args.stage in ("guide", "auto") and state == "RUN" and started and (args.stage == "auto" or guide_follow):
                     lo = np.minimum(safe.qmin, q) - q_ref; hi = np.maximum(safe.qmax, q) - q_ref
                     x, xd = adm.step(compliant, lo, hi)
                 q_tgt = safe.clip_q(q_ref + x, q)
