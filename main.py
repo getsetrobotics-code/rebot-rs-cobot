@@ -164,7 +164,9 @@ def main():
             tt = time.time() - t0
             while scripted and scripted[0][0] <= tt: keys.put(scripted.pop(0)[1])
             while not keys.empty():
-                c = keys.get()
+                c = keys.get().strip()
+                if len(c) > 1 and " " not in c and set(c.lower()) == {c[0].lower()}: c = c[0]   # "qq" -> "q"
+                c = c[:1].lower() + c[1:] if c else c
                 if c == "x":
                     print("!! exit now: motors stay ENABLED holding the last command"); os._exit(2)
                 elif c == "q" and state != "PARK":
@@ -188,6 +190,10 @@ def main():
                         nudge = Trajectory(q_ref, tgt, np.full(n, 0.2)); print(f"nudge joint{j+1} {dd:+.0f} deg")
                     except (ValueError, IndexError): print("usage: m <joint 1-6> <deg>")
                 elif c in ("h", "?"): print(__doc__)
+                elif c:
+                    why = {"FLOAT": "arm is in FLOAT (fault hold): 'r' resume or 'q' park",
+                           "PARK": "parking: wait, 'q' again once parked to disable, 'x' to exit"}.get(state, "unknown key")
+                    print(f"ignored '{c}': {why}")
 
             if quit_now: break
 
