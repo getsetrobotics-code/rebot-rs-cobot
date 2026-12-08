@@ -196,9 +196,10 @@ def main():
                 if args.gravity < 1.0:                    # gravity not trusted yet: hold where the fault happened
                     if q_float is None: q_float = q.copy()
                     arm.send_mit(q_float, np.zeros(n), kp, kd, g); q_des = q_float.copy()
+                    tau_cmd = kp * (q_float - q) - kd * qd + g
                 else:                                     # verified gravity: float (gravity comp + damping)
                     arm.send_mit(q, np.zeros(n), 0 * kp, kd, g); q_des = q.copy()
-                tau_cmd = g
+                    tau_cmd = -kd * qd + g
             elif state == "PARK":
                 q_ref, qd_ref = park.step(dt, 1.0)
                 park_wait = park_wait + dt if park.done else 0.0
