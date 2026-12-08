@@ -12,15 +12,25 @@ class FallbackModel:
     def ik_position(self, target, q0): return None   # not available -> use waypoints
 
 class PinocchioModel:
-    def __init__(self, urdf, ee_frame, n):
+    def __init__(self, urdf, ee_frame, n, corr=None):
         import pinocchio as pin
         self.pin = pin
         self.m = pin.buildModelFromUrdf(urdf)
+        if corr: self._correct(corr)
         self.d = self.m.createData()
         assert self.m.nq >= n, f"URDF has nq={self.m.nq}, expected >= {n}"
         self.n = n
         self.fid = self.m.getFrameId(ee_frame)
         if self.fid >= self.m.nframes: raise ValueError(f"frame {ee_frame} not in URDF")
+    def _correct(self, c):
+        """Mass/COM corrections identified on the real arm (scale mass + rotational inertia, shift COM)."""
+        pin = self.pin
+        def scale(i, s):
+            I = self.m.inertias[i]; self.m.inertias[i] = pin.Inertia(I.mass * s, I.lever, I.inertia * s)
+        scale(3, c.get("forearm_mass_scale", 1.0))                         # link3
+        for i in range(4, self.m.njoints): scale(i, c.get("wrist_mass_scale", 1.0))   # link4..6 + gripper
+        I = self.m.inertias[2]; lev = I.lever.copy(); lev[0] += c.get("link2_com_x_shift", 0.0)
+        self.m.inertias[2] = pin.Inertia(I.mass, lev, I.inertia)
     def _full(self, q):
         qf = np.zeros(self.m.nq); qf[:self.n] = q; return qf
     def gravity(self, q):
@@ -52,6 +62,6 @@ class PinocchioModel:
 
 def load_model(cfg):
     if cfg.get("urdf_path"):
-        return PinocchioModel(cfg["urdf_path"], cfg["ee_frame"], cfg["n_joints"])
+        return PinocchioModel(cfg["urdf_path"], cfg["ee_frame"], cfg["n_joints"], cfg.get("gravity_model"))
     print("[dynamics] No URDF -> FallbackModel (no gravity comp! sim only)")
     return FallbackModel(cfg["n_joints"])

@@ -270,6 +270,8 @@ def main():
                 if args.stage in ("guide", "auto") and state == "RUN" and started and (args.stage == "auto" or guide_follow):
                     lo = np.minimum(safe.qmin, q) - q_ref; hi = np.maximum(safe.qmax, q) - q_ref
                     x, xd = adm.step(compliant, lo, hi)
+                    if args.stage == "guide":             # move the offset into the reference: no 1.2 rad wall
+                        q_ref = safe.clip_q(q_ref + x, q); adm.x[:] = 0.0; x = np.zeros(n)
                 q_tgt = safe.clip_q(q_ref + x, q)
                 if state == "RUN" and safe.tracking_fault(q_tgt, q, dt):
                     print(f"!! tracking error {np.round(deg(q_tgt - q), 1)} deg -> FLOAT"); state = "FLOAT"; continue

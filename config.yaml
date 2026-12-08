@@ -5,6 +5,10 @@ rate_hz: 200
 n_joints: 6
 urdf_path: "/home/dexstro/robots/rebotarm_ros2/third_party/reBotArm_control_py/urdf/RS/urdf/ReBot_Arm_RS.urdf"
 ee_frame: "gripper_end" # (was "end_link": that frame does not exist in the RS URDF)
+gravity_model:                # identified on this arm 2026-12-08 from still poses (j2 0-77 deg, j3 0-56 deg)
+  forearm_mass_scale: 1.497   # link3 is ~1.5x the URDF mass
+  wrist_mass_scale: 1.031     # link4-6 + gripper
+  link2_com_x_shift: 0.078    # m, upper-arm COM further out
 
 hardware:                     # used when backend = motorbridge
   channel: can0               # PCAN-USB, 1 Mbit/s (ip link set can0 type can bitrate 1000000)
@@ -31,7 +35,7 @@ limits:
 impedance:
   kp: [40, 40, 30, 15, 10, 8]
   kd: [2.0, 2.0, 1.5, 0.8, 0.5, 0.4]
-  gravity_scale: [1.0, 0.85, 1.11, 1.06, 1.0, 1.0]  # fitted on this arm, step 2b 2026-12-08 (Seeed default was 0.98)
+  gravity_scale: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]  # 1 = use gravity_model above (step-2b scales 0.85/1.11/1.06 failed when stretched)
 
 # Outer loop = ADMITTANCE:  M x'' + D x' + K x = tau_ext   (x = compliance offset, rad)
 admittance:
@@ -40,7 +44,7 @@ admittance:
   K_auto: [25, 25, 20, 10, 8, 6]          # pulls back to the task path when not touched
   K_free: 0.0                             # 0 = free float while hand-guiding
   x_max: 1.2                              # max offset (rad)
-  deadband: [0.6, 0.6, 0.7, 0.2, 0.15, 0.1]   # Nm ignored; > model residual off the stops (step 2b: 0.26/0.57/0.06)
+  deadband: [0.6, 0.7, 0.7, 0.2, 0.15, 0.1]   # Nm ignored; > model residual off the stops (step 2b: 0.26/0.57/0.06)
   lowpass_hz: 8.0
 
 observer:                      # momentum observer for external torque (no F/T sensor needed)
