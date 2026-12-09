@@ -114,15 +114,23 @@ def main():
         from recorder import Recorder
         import builtins
         rec = Recorder(args.record, camera=args.camera); rec.start(); _print = builtins.print
-        def print(*a, **k):                                # event lines also go onto the video
+        def _rec_print(*a, **k):                           # event lines also go onto the video
             _print(*a, **k); s = " ".join(str(x) for x in a)
             if s and not s.startswith(("t=", " ")): rec.event(s[:90])
-        globals()["print"] = print
+        globals()["print"] = _rec_print                    # module-level name: main() keeps using the global print
     arm = make_arm(cfg, model)
     obs = MomentumObserver(model, cfg["observer"], gravity_fn=grav); adm = Admittance(cfg, n, dt)
     db_guide = np.array(cfg["admittance"]["deadband"], float)
     db_auto = np.array(cfg["admittance"].get("deadband_auto", cfg["admittance"]["deadband"]), float)
     if args.stage == "auto": adm.db = db_auto.copy()
+    D_follow = np.array(cfg["admittance"]["D"], float); D_auto = np.array(cfg["admittance"].get("D_auto", cfg["admittance"]["D"]), float)
+    if args.stage == "auto": adm.D = D_auto.copy()
+    fcomp = np.array(cfg.get("friction_comp", {}).get("coulomb", [0.0] * n), float); fvs = cfg.get("friction_comp", {}).get("v_s", 0.03)
+    fric_ff = lambda v: fcomp * np.tanh(v / fvs)                       # push along the commanded motion
+    cart = None                                            # Jacobian-shaped following (see admittance.ShapedFollow)
+    if cfg["admittance"].get("shaped", {}).get("enabled") and hasattr(model, "jacobian6"):
+        from admittance import ShapedFollow
+        cart = ShapedFollow(cfg, model, dt)
     ki_settle = cfg.get("settle", {}).get("ki", 1.5); settle_max = cfg.get("settle", {}).get("timeout_s", 3.0)
     safe = Safety(cfg); sup = Supervisor(cfg); task = PickPlace(cfg, model)
     pcfg = cfg["perception"]; percep = make_perception(pcfg, cfg["backend"]); percep.start()
@@ -151,9 +159,9 @@ def main():
         arm.disable(); percep.stop(); arm.close()
         sys.exit(f"!! motors too hot to start ({temps} C > {tmax0} C). Disabled again at the start pose; let them cool.")
     q, _, _ = arm.read(); q0 = q.copy(); q_prev = q.copy(); qd = np.zeros(n)
-    q_ref, qd_ref = q.copy(), np.zeros(n); q_des = q.copy(); tau_cmd = grav(q)
+    q_ref, qd_ref = q.copy(), np.zeros(n); q_des = q.copy(); tau_cmd = grav(q); qd_des_prev = np.zeros(n)
     park_target = q0 if args.park_to == "start" else np.array(cfg["waypoints"]["rest"], float)
-    state = "RUN"; started = args.stage != "auto"; park = None; home_traj = None; guide_quiet = 0.0; nudge = None; quit_now = False; q_float = None; guide_follow = False
+    state = "RUN"; started = args.stage != "auto"; park = None; home_traj = None; guide_quiet = 0.0; nudge = None; quit_now = False; q_float = None; guide_follow = False; blend_t = 0.0
     cycle = 1; path_pt = None; ret_traj = None; integ = np.zeros(n); settle_t = 0.0
     mode, prev = (Mode.AUTO if args.stage == "auto" else Mode.HOLD), Mode.HOLD
     log = []; t0 = time.time(); k = 0; overruns = 0; t_next = time.perf_counter()
@@ -173,7 +181,7 @@ def main():
                 qd += va * ((q - q_prev) / dt - qd)
             else: qd = qd_m
             q_prev = q.copy(); g = ff(q)
-            tau_ext = obs.update(q, qd, tau_meas if use_meas else tau_cmd, dt)
+            tau_ext = obs.update(q, qd, tau_meas if use_meas else tau_cmd, dt, qd_cmd=qd_des_prev)
             adm.filter(tau_ext)
             bad = arm.health()
             if bad and "no CAN" in bad:
@@ -253,6 +261,7 @@ def main():
                     if nudge.done: nudge = None
             elif args.stage == "guide":
                 touched = bool(np.any(np.abs(adm.effective()) > np.asarray(cfg["supervisor"]["contact_thr_nm"])))
+                if touched and mode != Mode.COMPLIANT and cart is not None: cart.reset()
                 guide_quiet = 0.0 if touched else guide_quiet + dt
                 mode = Mode.COMPLIANT if touched else mode
                 if mode == Mode.COMPLIANT and guide_quiet > cfg["supervisor"]["release_time_s"]:
@@ -272,11 +281,14 @@ def main():
                 if started and mode == Mode.COMPLIANT and prev != Mode.COMPLIANT:
                     # touched: follow the hand with the light guide feel; remember where we left the path
                     if path_pt is None: path_pt = q_ref.copy()
-                    ret_traj = None; adm.db = db_guide.copy(); print("touched -> following you")
+                    ret_traj = None; print("touched -> following you")
+                    if cart is not None: cart.reset()
+                    blend_t = 0.0
                 if not started: pass
                 elif mode == Mode.AUTO:
                     if prev == Mode.COMPLIANT:                    # released: go BACK to the path, then resume
-                        q_here = safe.clip_q(q_ref + adm.x, q); adm.reset(); adm.db = db_auto.copy()
+                        q_here = safe.clip_q(q_ref + adm.x, q); adm.reset(); adm.db = db_auto.copy(); adm.D = D_auto.copy()
+                        if cart is not None: cart.reset()
                         ret_traj = Trajectory(q_here, path_pt, vmax * max(args.speed, 0.1)); q_ref = q_here
                         print(f"released -> returning to the path ({np.degrees(np.max(np.abs(path_pt - q_here))):.0f} deg away)")
                     if ret_traj is not None:
@@ -319,17 +331,31 @@ def main():
                 # ---------- admittance (force -> motion) ----------
                 if args.stage in ("guide", "auto") and state == "RUN" and started and (args.stage == "auto" or guide_follow):
                     lo = np.minimum(safe.qmin, q) - q_ref; hi = np.maximum(safe.qmax, q) - q_ref
-                    x, xd = adm.step(compliant, lo, hi)
+                    following = compliant and (args.stage == "guide" or mode == Mode.COMPLIANT)
+                    if following and cart is not None:      # shaped following: the hand moves the way you push
+                        if args.stage == "auto":            # blend the deadband from mission to follow level
+                            blend_t += dt; bl = min(blend_t / 0.4, 1.0); adm.db = db_auto + bl * (db_guide - db_auto)
+                        qv = cart.step(q, adm.effective(), adm.xd)
+                        qv = np.clip(qv, -cfg["limits"]["v_comp_max"], cfg["limits"]["v_comp_max"])
+                        adm.xd = qv.copy(); adm.x = np.clip(adm.x + qv * dt, np.maximum(lo, -adm.x_max), np.minimum(hi, adm.x_max))
+                        x, xd = adm.x.copy(), adm.xd.copy()
+                    elif args.stage == "auto" and mode == Mode.COMPLIANT:   # joint-space follow, blended in over 0.4 s
+                        blend_t += dt; bl = min(blend_t / 0.4, 1.0)
+                        adm.db = db_auto + bl * (db_guide - db_auto); adm.D = D_auto + bl * (D_follow - D_auto)
+                        x, xd = adm.step(True, lo, hi, K=(1.0 - bl) * adm.K_auto)
+                    else:
+                        x, xd = adm.step(compliant, lo, hi)
                     if args.stage == "guide":             # move the offset into the reference: no 1.2 rad wall
                         q_ref = safe.clip_q(q_ref + x, q); adm.x[:] = 0.0; x = np.zeros(n)
                 q_tgt = safe.clip_q(q_ref + x, q)
                 if state == "RUN" and safe.tracking_fault(q_tgt, q, dt):
                     print(f"!! tracking error {np.round(deg(q_tgt - q), 1)} deg -> FLOAT"); state = "FLOAT"; continue
                 # ---------- impedance inner loop via MIT mode ----------
-                q_des = safe.torque_safe_q(q_tgt, q, g, kp)
                 qd_des = np.clip(qd_ref + xd, -vmax, vmax)
-                arm.send_mit(q_des, qd_des, kp, kd, g)
-                tau_cmd = kp * (q_des - q) + kd * (qd_des - qd) + g
+                tff = g + fric_ff(qd_des)                 # gravity + friction feedforward along the commanded motion
+                q_des = safe.torque_safe_q(q_tgt, q, tff, kp)
+                arm.send_mit(q_des, qd_des, kp, kd, tff)
+                tau_cmd = kp * (q_des - q) + kd * (qd_des - qd) + tff; qd_des_prev = qd_des
 
             # ---------- sim helpers / print / log ----------
             if args.demo_touch and not real:

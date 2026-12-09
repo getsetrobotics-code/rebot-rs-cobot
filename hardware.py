@@ -26,11 +26,11 @@ class ArmInterface:
 class SimArm(ArmInterface):
     """Joint-space simulator. The MIT PD runs at `sub` x the loop rate, like the real motor firmware
        (one explicit Euler step at 200 Hz is unstable for the light wrist joints of the real URDF)."""
-    def __init__(self, model, n, dt, q0=None, sub=20):
+    def __init__(self, model, n, dt, q0=None, sub=20, fric=None):
         self.model, self.n, self.dt, self.sub = model, n, dt, sub
         self.q = np.array(q0 if q0 is not None else [0.0, 0.3, 0.8, 0, 0.5, 0.0][:n], float)
         self.qd = np.zeros(n); self.ext = np.zeros(n); self.gripper = 1.0; self.tau = np.zeros(n)
-        self.cmd = None
+        self.cmd = None; self.fc = np.zeros(n) if fric is None else np.asarray(fric, float)[:n]
     def inject_torque(self, tau): self.ext = np.asarray(tau, float)   # simulated human push
     def enable(self, hold_cmd): self.cmd = hold_cmd(self.q.copy())
     def disable(self): self.cmd = None
@@ -43,7 +43,7 @@ class SimArm(ArmInterface):
             else: tau = kp * (q_des - self.q) + kd * (qd_des - self.qd) + tau_ff
             g = self.model.gravity(self.q)
             qdd = np.linalg.solve(self.model.mass(self.q) + 0.01 * np.eye(self.n),   # + rotor inertia
-                                  tau + self.ext - g - 0.2 * self.qd)
+                                  tau + self.ext - g - 0.2 * self.qd - self.fc * np.tanh(self.qd / 0.01))
             self.qd += qdd * h; self.q += self.qd * h                                  # semi-implicit
         self.tau = tau
         return tau
@@ -207,5 +207,5 @@ class MotorBridgeArm(ArmInterface):
 def make_arm(cfg, model, read_only=False):
     dt = 1.0 / cfg["rate_hz"]
     if cfg["backend"] == "sim":
-        return SimArm(model, cfg["n_joints"], dt, q0=cfg["waypoints"]["home"])
+        return SimArm(model, cfg["n_joints"], dt, q0=cfg["waypoints"]["home"], fric=cfg["observer"]["friction_coulomb"])
     return MotorBridgeArm(cfg, read_only=read_only)

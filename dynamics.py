@@ -47,6 +47,11 @@ class PinocchioModel:
         self.pin.forwardKinematics(self.m, self.d, self._full(q))
         self.pin.updateFramePlacements(self.m, self.d)
         return self.d.oMf[self.fid].translation.copy()
+    def jacobian6(self, q):
+        """6 x n frame Jacobian of the gripper (linear; angular), world-aligned axes."""
+        qf = self._full(q); pin = self.pin
+        pin.computeJointJacobians(self.m, self.d, qf); pin.updateFramePlacements(self.m, self.d)
+        return pin.getFrameJacobian(self.m, self.d, self.fid, pin.ReferenceFrame.LOCAL_WORLD_ALIGNED)[:, :self.n]
     def ik_position(self, target, q0, iters=200, damping=1e-2, tol=2e-3):
         """Damped-least-squares position-only IK, seeded at q0."""
         pin = self.pin; q = self._full(q0)

@@ -13,11 +13,12 @@ class MomentumObserver:
         self.integral = None; self.p0 = None; self.r = np.zeros(len(self.fv))
     def reset(self):
         self.integral = None; self.p0 = None; self.r[:] = 0
-    def update(self, q, qd, tau_applied, dt):
+    def update(self, q, qd, tau_applied, dt, qd_cmd=None):
         p = self.model.mass(q) @ qd
         if self.p0 is None:
             self.p0 = p.copy(); self.integral = np.zeros_like(p)
-        fric = self.fv * qd + self.fc * np.tanh(qd / self.vc)
+        vf = qd if qd_cmd is None else np.where(np.abs(qd) > self.vc, qd, qd_cmd)   # stuck: friction opposes the command
+        fric = self.fv * qd + self.fc * np.tanh(vf / self.vc)
         beta = self.model.coriolis_T_qd(q, qd) - self.g(q) - fric
         self.integral += (tau_applied + beta + self.r) * dt
         self.r = self.K * (p - self.p0 - self.integral)
