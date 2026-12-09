@@ -167,7 +167,7 @@ def main():
     q_ref, qd_ref = q.copy(), np.zeros(n); q_des = q.copy(); tau_cmd = grav(q); qd_des_prev = np.zeros(n)
     park_target = q0 if args.park_to == "start" else np.array(cfg["waypoints"]["rest"], float)
     state = "RUN"; started = args.stage != "auto"; park = None; home_traj = None; guide_quiet = 0.0; nudge = None; quit_now = False; q_float = None; guide_follow = False; blend_t = 0.0
-    cycle = 1; path_pt = None; ret_traj = None; integ = np.zeros(n); settle_t = 0.0
+    cycle = 1; path_pt = None; ret_traj = None; decel_ok = False; decel_t = 0.0; integ = np.zeros(n); settle_t = 0.0
     mode, prev = (Mode.AUTO if args.stage == "auto" else Mode.HOLD), Mode.HOLD
     log = []; t0 = time.time(); k = 0; overruns = 0; t_next = time.perf_counter()
     estop_on = args.gravity >= 1.0
@@ -285,6 +285,7 @@ def main():
                 if mode != Mode.RETURN_HOME: home_traj = None     # never reuse a stale home trajectory
                 if started and mode == Mode.COMPLIANT and prev != Mode.COMPLIANT:
                     # touched: follow the hand with the light guide feel; remember where we left the path
+                    decel_ok = path_pt is None and ret_traj is None; decel_t = 0.0   # touched while on the path: ease out
                     if path_pt is None: path_pt = q_ref.copy()
                     ret_traj = None; print("touched -> following you")
                     if cart is not None: cart.reset()
@@ -323,6 +324,10 @@ def main():
                                     print(f"at {task.settle_name()}: err {np.round(np.degrees(err[:4]), 1)} deg"
                                           + ("" if np.max(np.abs(err)) < task.settle_tol() else " (settle timeout)"))
                                     task.advance(); integ[:] = 0; settle_t = 0.0
+                elif mode == Mode.COMPLIANT and decel_ok and decel_t < 0.3 and task.traj is not None and task.settle is None:
+                    # ease the mission path to a stop over 0.3 s (no abrupt freeze at speed), then follow the hand
+                    out = task.step(q_ref, dt, scale * (1.0 - decel_t / 0.3)); decel_t += dt
+                    if out is not None: q_ref, qd_ref = out; path_pt = q_ref.copy()
                 elif mode in (Mode.HOLD, Mode.COMPLIANT):
                     qd_ref = np.zeros(n)
                 elif mode == Mode.RETURN_HOME:                    # moves only once the human is out of the stop zone

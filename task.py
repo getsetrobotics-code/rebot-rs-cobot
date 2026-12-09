@@ -72,9 +72,10 @@ class ViaTrajectory:
     def step(self, dt, scale):
         self.t = min(self.Ttot, self.t + dt * scale)
         h, dh = profile(self.t / self.Ttot); lnow = self.L * h; ldot = self.L * dh / self.Ttot
-        k = min(int(np.searchsorted(self.l, lnow)), len(self.l) - 1); self.seg = int(self.segid[k])
-        q = np.array([np.interp(lnow, self.l, self.Q[:, j]) for j in range(self.Q.shape[1])])
-        qd = np.array([np.interp(lnow, self.l, self.dQ[:, j]) for j in range(self.Q.shape[1])]) * ldot
+        k = min(max(int(np.searchsorted(self.l, lnow)), 1), len(self.l) - 1); self.seg = int(self.segid[k])
+        f = (lnow - self.l[k - 1]) / max(self.l[k] - self.l[k - 1], 1e-12)          # one lookup, all joints
+        q = self.Q[k - 1] + f * (self.Q[k] - self.Q[k - 1])
+        qd = (self.dQ[k - 1] + f * (self.dQ[k] - self.dQ[k - 1])) * ldot
         if np.any(self.tiny):                    # tiny moves: done quickly at the start instead of creeping
             hs, dhs = profile(self.t / self.snap_T)
             q[self.tiny] = self.q_start[self.tiny] + (self.q_end[self.tiny] - self.q_start[self.tiny]) * hs
