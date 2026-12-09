@@ -1,0 +1,269 @@
+# The method: how the reBot B601-RS behaves like a cobot
+
+This page explains **how** the arm runs a mission, feels a human push **without a force sensor**, moves
+along with the hand, and then returns to its mission. For setup and commands see the [README](README.md).
+
+In one sentence: **each motor is a spring-damper (impedance) that carries the arm's weight; the push is
+estimated from the motor currents (momentum observer); the push is turned into motion (admittance); and a
+supervisor decides when to follow the human and when to return to the mission.**
+
+---
+
+## 1. The whole system
+
+```mermaid
+flowchart TB
+    subgraph PC["dexstro: Python, 200 Hz loop"]
+        WP["Taught waypoints<br/>(taught_poses.yaml)"] --> MP["Mission planner<br/>min-jerk trajectory, settle, gripper"]
+        MP -->|"q_ref: where the arm should be"| SUP{"Supervisor<br/>AUTO / COMPLIANT / RETURN"}
+        OBS["Momentum observer<br/>estimates the push: tau_ext"] --> ADM["Admittance<br/>M x'' + D x' + K x = tau_ext"]
+        OBS --> SUP
+        SUP -->|"K = K_auto or 0"| ADM
+        SUP -->|"q_ref"| SUM(("+"))
+        ADM -->|"x: offset caused by the push"| SUM
+        SUM -->|"q_des = q_ref + x"| SAFE["Safety<br/>joint limits, torque limit,<br/>E-stop, temperature"]
+        GM["Gravity model<br/>URDF + identified corrections"] -->|"g(q)"| SAFE
+        GM --> OBS
+    end
+    SAFE -->|"CAN 1 Mbit/s<br/>MIT command: q_des, qd_des, kp, kd, tau_ff = g(q)"| MOT
+    subgraph ARM["reBot B601-RS"]
+        MOT["6 RobStride motors<br/>impedance loop inside, ~kHz"] --> LINKS["Arm + gripper"]
+    end
+    HAND(["Human hand"]) -->|"pushes"| LINKS
+    MOT -->|"angle q, motor torque tau_m"| OBS
+```
+
+Two loops are stacked:
+
+| Loop | Where | Rate | Job |
+|---|---|---|---|
+| **Impedance** (inner) | inside each motor (MIT mode) | ~kHz | behave like a spring-damper around `q_des`, carry the weight with `g(q)` |
+| **Admittance** (outer) | Python on dexstro | 200 Hz | move `q_des` when a push is felt |
+
+---
+
+## 2. Inner loop: impedance control (inside the motor)
+
+Every RobStride motor computes its own torque from what we send:
+
+```
+tau_motor = kp * (q_des - q) + kd * (qd_des - qd) + tau_ff
+                 \_____ spring _____/   \__ damper __/    \ gravity /
+```
+
+```mermaid
+flowchart LR
+    QD["q_des, qd_des"] --> E(("error"))
+    Q["measured q, qd"] --> E
+    E --> PD["kp * angle error<br/>+ kd * speed error"]
+    PD --> S(("+"))
+    G["tau_ff = g(q)<br/>gravity compensation"] --> S
+    S --> M["motor torque"]
+```
+
+- **Gravity compensation** `tau_ff = g(q)`: the motors carry the arm's weight, so the spring (`kp`) does not have
+  to "sag" to hold it. Without it the elbow sagged 12 deg below its target; with it the error is about 1 deg or less.
+- The joint is a **spring** (stiffness `kp`, e.g. 40 Nm/rad at the shoulder) and a **damper** (`kd`):
+  if you push it, it gives a little and springs back. That is *impedance*: force as a function of motion.
+- **Torque limit**: because the motor computes this itself, limiting a Python torque does nothing. We limit the
+  **commanded angle** instead, so `|kp * (q_des - q) + g| <= tau_max` for every joint.
+
+---
+
+## 3. The gravity model (measured on this arm)
+
+`g(q)` comes from the URDF via Pinocchio, but the URDF masses were wrong. We **identified** the arm from data:
+
+1. hold the arm still in many poses (601 samples, shoulder 0-77 deg, elbow 0-56 deg),
+2. in a still pose, the motor torque is the gravity torque (plus a little stiction),
+3. fit three physical corrections by least squares, and check them on poses left out of the fit.
+
+| Correction | Value | Meaning |
+|---|---|---|
+| forearm mass (link 3) | x 1.497 | the forearm is about 1.5x heavier than the URDF (the URDF most likely misses the elbow motor/cables) |
+| upper-arm centre of mass | +78 mm | further out than the URDF |
+| wrist + gripper mass | x 1.031 | almost right |
+
+![gravity model](media/method_gravity_model.png)
+
+_Measured motor torque (grey) against the URDF model (red) and the identified model (green). In the
+stretched pose the URDF was 0.9 Nm off on the shoulder and 1.1 Nm off on the elbow; the identified model is
+within 0.1-0.3 Nm. What remains everywhere (<= 0.8 Nm) is gearbox stiction._
+
+A free fit of all 10 inertial parameters per link was tried first and rejected: it fitted the data but gave
+impossible values (a 0.03 kg wrist), so it would not work in poses it had not seen.
+
+---
+
+## 4. Feeling the push without a sensor: momentum observer
+
+The arm has no force/torque sensor. It knows only its joint angles and the motor torques (from current).
+The **momentum observer** compares *what the motors are doing* with *how the arm actually moves*; the
+difference is a force from outside: the human hand, or a collision.
+
+```mermaid
+flowchart LR
+    TM["motor torques tau_m"] --> INT
+    MOD["model terms:<br/>gravity g(q), Coriolis,<br/>friction model"] --> INT["integrate expected<br/>momentum change"]
+    INT --> CMP(("compare"))
+    P["actual momentum<br/>p = M(q) * qd"] --> CMP
+    CMP -->|"x gain K"| R["r = tau_ext<br/>estimated push<br/>(per joint, Nm)"]
+    R -->|"feedback"| INT
+```
+
+```
+p      = M(q) * qd                                   (generalized momentum)
+r      = K * ( p - p0 - INTEGRAL( tau_m + C(q,qd)^T qd - g(q) - tau_friction + r ) dt )
+r  ->  tau_ext                                       (first-order, time constant 1/K = 25 ms)
+```
+
+- `M(q)` (mass matrix), `C` (Coriolis) and `g(q)` come from the identified Pinocchio model.
+- Friction model: viscous + smoothed Coulomb per joint.
+- Velocity `qd` is a filtered finite difference of the angles (the motor's own speed feedback was not trusted).
+- The estimate is low-pass filtered (8 Hz) and a **deadband** removes what is really model error or stiction.
+
+The limit of this method is **stiction**: while the motors drive the arm along its path, the gearbox stiction
+reads as up to 1.4-1.7 Nm of "push" with nobody touching. That is why the mission uses a larger deadband
+to *start* following than hand-guiding does (section 6).
+
+---
+
+## 5. Outer loop: admittance control (push -> motion)
+
+The estimated push drives a virtual mass-damper-spring per joint. Its output `x` is added to the mission path:
+
+```
+M * x'' + D * x' + K * x = tau_ext            q_des = q_ref + x
+```
+
+```mermaid
+flowchart LR
+    TE["tau_ext<br/>(after deadband)"] --> VD["virtual mass M<br/>virtual damper D<br/>virtual spring K"]
+    VD -->|"x, x'"| ADD(("+"))
+    QR["q_ref from the mission"] --> ADD
+    ADD --> QD["q_des to the motors"]
+```
+
+| Situation | K | Feel |
+|---|---|---|
+| Mission, light touch | `K_auto` (25/25/20/10/8/6) | gives a little, springs back to the path |
+| Mission, real touch / hand-guiding | `0` | floats with the hand; it stays where you leave it |
+
+- `D` sets how heavy it feels: 3/3/2.2 (base/shoulder/elbow). We lowered it from 4/4/3 after the first
+  test felt heavy when pushing down.
+- `M` makes the motion smooth. Speed is capped at 0.6 rad/s while following a hand.
+- **Impedance vs admittance**: impedance = *motion -> force* (the motor spring); admittance = *force -> motion*
+  (this loop). Stacking them gives a stiff, accurate arm that still yields to a person.
+
+---
+
+## 6. The supervisor: follow, return, resume
+
+```mermaid
+stateDiagram-v2
+    [*] --> HOLD_AT_START: enable at the measured pose
+    HOLD_AT_START --> AUTO: key g
+    AUTO --> COMPLIANT: touched (push above threshold)
+    COMPLIANT --> RETURN: released (no touch for 1.5 s)
+    RETURN --> COMPLIANT: touched again
+    RETURN --> AUTO: back on the path (same trajectory, same phase)
+    AUTO --> SETTLE: waypoint reached
+    SETTLE --> AUTO: within 1 deg (pick, place) or 2.5 deg, max 3 s
+    AUTO --> PARK: mission done or key q
+    AUTO --> FLOAT: hard shove (E-stop), tracking error
+    COMPLIANT --> FLOAT: hard shove
+    FLOAT --> AUTO: key r
+    FLOAT --> PARK: key q
+    AUTO --> PARK: motor too hot (65 C)
+    PARK --> [*]: at the start pose, motors off
+```
+
+What each state does:
+
+| State | Command to the motors |
+|---|---|
+| `AUTO` | follow the min-jerk trajectory between waypoints (`K = K_auto`) |
+| `COMPLIANT` | path frozen, admittance with `K = 0` and the **light guide deadband**: moves with the hand |
+| `RETURN` | min-jerk move from where the hand left it back to the **exact point where it left the path** |
+| `SETTLE` | hold the waypoint, slow integral on the angle error removes the stiction offset (19 mm -> < 1 deg) |
+| `FLOAT` | no spring (`kp = 0`), gravity compensation + damping only; latched until `r` |
+| `PARK` | slow move back to the start pose, then motors off (never off in the air) |
+
+Touch detection with two thresholds:
+
+```mermaid
+flowchart LR
+    A["tau_ext filtered"] --> B{"AUTO?"}
+    B -->|"yes"| C["deadband_auto 1.6/1.6/1.9 Nm<br/>+ contact 0.7 Nm<br/>(ignores stiction while driving)"]
+    B -->|"COMPLIANT"| D["deadband 0.6/0.7/0.7 Nm<br/>+ contact 0.7 Nm<br/>(light to move)"]
+    C --> E{"above?"}
+    D --> E
+    E -->|"yes"| F["touched: follow the hand"]
+    E -->|"no for 1.5 s"| G["released: return to the path"]
+```
+
+### A real push, from the recorded run
+
+![push follow return](media/method_push_follow_return.png)
+
+_Real log (2026-12-09). Top: the estimated push on shoulder and elbow; dotted lines = touch threshold.
+At 5 s and 16 s the hand pushes the elbow above the threshold. Middle: the joints follow the hand (orange =
+COMPLIANT). After release, the commanded angles (dashed) bring the arm back to the path and the mission
+continues. Bottom: supervisor state._
+
+---
+
+## 7. Safety layers
+
+```mermaid
+flowchart TB
+    A["q_des from admittance"] --> B["joint limits<br/>(a joint resting on its stop may stay)"]
+    B --> C["torque limit<br/>angle error clamped so that<br/>kp x error + g stays under tau_max"]
+    C --> D["motors"]
+    E["tau_ext above E-stop level<br/>8/8/6/3/2/1.5 Nm"] --> F["FLOAT"]
+    G["tracking error above 0.35 rad for 0.3 s"] --> F
+    H["temperature above 65 C"] --> I["PARK + motors off"]
+    J["no CAN frames for 100 ms"] --> K["exit, motors keep last command"]
+    L["temperature above 50 C at start"] --> M["refuse to run"]
+```
+
+Plus: motors enabled one at a time at the measured pose (abort if anything moves > 3 deg), slow park before
+every disable, gripper torque limited to 1 Nm, gripper switched off if its reading is outside the calibrated range.
+
+---
+
+## 8. How it was brought up (engineering method)
+
+```mermaid
+flowchart LR
+    S0["0 Bus check<br/>7 motors answer"] --> S1["1 Probe, motors OFF<br/>hand-move: directions, zero"]
+    S1 --> S2a["2a Hold, gravity OFF<br/>nudges: measured vs model sign"]
+    S2a --> S2b["2b Hold, gravity ON<br/>tracking, noise floor"]
+    S2b --> ID["Identify gravity model<br/>from still poses"]
+    ID --> S3["3 Hand-guide<br/>tune D and thresholds,<br/>teach 6 poses"]
+    S3 --> S4["4 Mission 25 %<br/>stiction deadband, settle,<br/>return to path, gripper"]
+    S4 --> REC["Recorded run<br/>2 missions, 6 pushes"]
+```
+
+Each step was checked with logged data before the next one moved the arm more. Every problem was fixed from the
+data: wrong URDF masses (identification), false touches from stiction (separate mission deadband), elbow
+heating (temperature park, start check), stopping short at pick (settle integral).
+
+---
+
+## 9. Key numbers
+
+| Quantity | Value |
+|---|---|
+| Control loop | 200 Hz, 0 overruns |
+| Observer gain | 40 1/s (25 ms) |
+| Joint stiffness kp | 40/40/30/15/10/8 Nm/rad |
+| Admittance damping D | 3/3/2.2/0.8/0.6/0.5 |
+| Push to start following | ~2.3 Nm base/shoulder, ~2.6 Nm elbow (about 9 N on the forearm) in the mission; ~1.3 Nm when hand-guiding |
+| Release time | 1.5 s |
+| Collision (E-stop) | 8/8/6/3/2/1.5 Nm |
+| Waypoint accuracy | <= 1 deg at pick/place |
+| Gravity model residual | <= 0.8 Nm (stiction) |
+
+The same architecture (impedance in the drive, admittance outside, sensorless contact estimation) is what
+industrial cobots use; here it runs on a low-cost arm with only motor current sensing.

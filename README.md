@@ -11,6 +11,8 @@ A 6-axis reBot Arm **B601-RS** (Seeed, RobStride motors) that behaves like a **c
 There is **no force/torque sensor**. The arm "feels" your hand from the motor currents alone
 (momentum observer + an identified gravity model).
 
+**How it works, with diagrams and real-data plots: [METHOD.md](METHOD.md).**
+
 Status (2026-12-09): working on the real arm. 3 full missions in a row, 6 pushes, each one followed
 and resumed, pick/place reached within 1 deg, gripper opening/closing, no faults.
 
@@ -81,6 +83,8 @@ No ROS needed. One Python process, one 200 Hz control loop.
 ---
 
 ## 3. How it works: the method
+
+> Full explanation with diagrams (control loops, observer, admittance, supervisor states, safety, bring-up) and plots from the real logs: **[METHOD.md](METHOD.md)**. Summary below.
 
 Two control loops stacked, plus a "touch sensor" made from motor currents:
 
@@ -397,6 +401,8 @@ is what commercial cobots do. Uses:
 | `task.py` | min-jerk trajectory, pick-and-place sequence with settle, supervisor states |
 | `perception.py` | optional RealSense + YOLO human/object detection (off) |
 | `recorder.py` | webcam recording with status overlay |
+| `METHOD.md` | the method explained with diagrams and plots |
+| `tools/make_method_plots.py` | regenerates the METHOD.md plots from `logs/` |
 | `config.yaml` | all parameters |
 | `taught_poses.yaml` | the 6 taught poses |
 | `STEPS.md` | the original step-by-step bring-up notes |
