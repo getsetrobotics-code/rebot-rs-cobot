@@ -98,7 +98,7 @@ Two control loops stacked, plus a "touch sensor" made from motor currents:
           taught waypoints                         your hand
                  |                                     |
         +--------v---------+                           | (pushes the arm)
-        |  Mission planner |  smooth path, q_ref(t)    |
+        |  Mission planner |  smooth continuous path   |
         |  + supervisor    |  q_ref(t)                 |
         +--------+---------+                           |
                  |  q_ref                              |
