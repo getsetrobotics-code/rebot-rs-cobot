@@ -290,7 +290,7 @@ Everything is in `config.yaml`. The values that matter most:
 
 | Key | Value | Meaning / when to change |
 |---|---|---|
-| `impedance.kp` / `kd` | 55/40/40/15/10/8, 2.5/2/2/0.8/0.5/0.4 | joint stiffness/damping (inside the motor) |
+| `impedance.kp` / `kd` | 55/40/50/15/10/8, 4/5.1/6.4/1.3/0.55/0.4 (damping ratio ~0.9) | joint stiffness/damping (inside the motor) |
 | `gravity_model` | forearm x1.497, wrist x1.031, link2 COM +78 mm | re-fit if you add a tool or payload |
 | `admittance.D` | 3/3/2.2/0.8/0.6/0.5 | joint damping while following (fallback when `shaped` is off) |
 | `admittance.D_auto` | 7/7/5.1/2.2/1.6/1.25 | mission damping with `K_auto` (damping ratio ~0.9) |

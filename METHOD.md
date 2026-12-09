@@ -360,3 +360,34 @@ settle wait at every pose. Now:
 _The elbow tracks smoothly when it moves fast (right, 30 deg/s); the remaining pulses happen only when it creeps
 at ~4 deg/s (its share of a long move where other joints do most of the travel). Video:
 [`media/mission_continuous_h264.mp4`](media/mission_continuous_h264.mp4)._
+
+### Round 3: faster smooth profile (2026-12-10)
+
+Stick-slip depends almost only on how slowly a joint is asked to move (3 real runs): 19-31 % stalled at 1-3 deg/s,
+0-4 % above 10 deg/s, and the joints spent more than half the mission below 3 deg/s. The admittance (virtual mass /
+damping / spring) moved the arm during only 3-4 % of the untouched mission, so it was not the cause.
+Changes: mission at `--speed 0.5`; a smooth trapezoid speed profile (cosine ramps, 30 % of the time, then cruise;
+peak/average 1.43 instead of 1.875 for min-jerk); paths re-timed by the joint speed limits; joints that move less than
+2 deg on a path do it in 0.5 s at the start. Result: elbow stalls 12 -> 3.6 %, base 13 -> 6.7 %, wrist pitch 13 -> 6.2 %.
+
+### Round 4: the wobble = under-damped motor position loop (2026-12-10)
+
+The remaining wobble had a fixed rhythm: 2.3-3.9 Hz on every main joint (90-96 % of the speed-error power in
+1-8 Hz), close to each joint's natural frequency sqrt(kp / inertia). The damping ratio of the motor's own spring-damper
+was only 0.34 (elbow) and 0.35 (shoulder): kp had been raised against stick-slip without raising kd. It was the same
+when lifting and lowering, so not gravity related. Fix: `kd = 2 * 0.9 * sqrt(kp * inertia)` per joint
+(kd 4.0 / 5.1 / 6.4 / 1.3 / 0.55 / 0.4), plus a 0.3 s ease-out of the path when a touch is detected.
+
+| Joint | 2-6 Hz wobble before -> after [deg/s] | speed error RMS before -> after |
+|---|---|---|
+| shoulder | 5.4 -> 2.0 | 5.7 -> 3.0 |
+| elbow | 6.3 -> 2.7 | 6.3 -> 3.5 |
+| base | 6.7 -> 5.6 | 5.7 -> 5.0 |
+| wrist pitch | 7.4 -> 5.4 | 8.1 -> 6.0 |
+
+![wobble spectrum](media/wobble_spectrum.png)
+
+![after damping](media/analysis_damped_stickslip.png)
+
+_Shoulder and elbow resonance peaks dropped ~5x. The base and wrist pitch barely changed: their wobble is not only
+missing damping (next: check dither and friction on those two joints)._
