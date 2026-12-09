@@ -46,8 +46,8 @@ limits:
 
 # Inner loop = joint IMPEDANCE (motor MIT mode):  tau = kp(q*-q) + kd(qd*-qd) + tau_ff,  tau_ff = g(q)
 impedance:
-  kp: [55, 40, 50, 15, 10, 8]          # base 40->55, elbow 30->40->50: smaller stick-slip jumps (2026-12-09/10)
-  kd: [4.0, 5.1, 6.4, 1.3, 0.55, 0.4]   # damping ratio ~0.9 (kd = 2*0.9*sqrt(kp*inertia)); was 0.34 on the elbow -> 2-4 Hz wobble (2026-12-10)
+  kp: [120, 150, 150, 50, 30, 20]       # stiff inner loop (Seeed MIT defaults are 50/150/150/50/50/50); compliance comes from the admittance (2026-12-10)
+  kd: [5.9, 10.0, 11.0, 2.4, 1.0, 0.5]   # damping ratio ~0.9 for these kp
   gravity_scale: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]  # 1 = use gravity_model above (step-2b scales 0.85/1.11/1.06 failed when stretched)
 
 # Outer loop = ADMITTANCE:  M x'' + D x' + K x = tau_ext   (x = compliance offset, rad)
@@ -85,6 +85,11 @@ friction_comp:                 # feedforward that cancels sliding friction along
   dither_nm: [0.35, 0.15, 0.4, 0.12, 0.05, 0.08]   # 25 Hz torque dither while a joint is commanded to move (anti stick-slip)
   dither_hz: 25.0
   dither_v_on: 0.02             # rad/s: full dither above ~1 deg/s commanded, none when holding still
+
+cogging_comp:                  # cancel the motors' cogging torque (period 2.86 deg RS06, 2.59 deg RS00), tools/cogging_fit.py
+  enabled: true
+  gain: 0.8                    # fraction of the identified cogging torque cancelled
+  file: cogging.yaml
 
 path:
   blend: 1.0                   # 0 = stop at every pose, 1 = pass through intermediate poses (only pick/place/home stop)

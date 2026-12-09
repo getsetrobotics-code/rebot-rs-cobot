@@ -290,11 +290,12 @@ Everything is in `config.yaml`. The values that matter most:
 
 | Key | Value | Meaning / when to change |
 |---|---|---|
-| `impedance.kp` / `kd` | 55/40/50/15/10/8, 4/5.1/6.4/1.3/0.55/0.4 (damping ratio ~0.9) | joint stiffness/damping (inside the motor) |
+| `impedance.kp` / `kd` | 120/150/150/50/30/20, 5.9/10/11/2.4/1.0/0.5 (stiff, damping ratio ~0.9) | joint stiffness/damping (inside the motor) |
 | `gravity_model` | forearm x1.497, wrist x1.031, link2 COM +78 mm | re-fit if you add a tool or payload |
 | `admittance.D` | 3/3/2.2/0.8/0.6/0.5 | joint damping while following (fallback when `shaped` is off) |
 | `admittance.D_auto` | 7/7/5.1/2.2/1.6/1.25 | mission damping with `K_auto` (damping ratio ~0.9) |
 | `admittance.shaped` | 5 kg, 20 N/(m/s), accel 2.5 rad/s^2 | **following feel** at the hand: lower damping = lighter, higher mass = smoother |
+| `cogging_comp.gain` | 0.8 | fraction of the motors' cogging torque cancelled (`cogging.yaml`, recalibrate after a motor change) |
 | `friction_comp.coulomb` | 0.6/0.2/0.3/0.1/0.06/0.14 Nm | anti stick-slip feedforward; too high -> buzzing/overshoot |
 | `admittance.M` | 0.6/0.6/0.4/0.15/0.1/0.08 | virtual inertia (smoothness) |
 | `admittance.deadband` | 0.6/0.7/0.7/0.2/0.15/0.1 Nm | guide mode; raise if it drifts alone |

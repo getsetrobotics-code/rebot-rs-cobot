@@ -391,3 +391,36 @@ when lifting and lowering, so not gravity related. Fix: `kd = 2 * 0.9 * sqrt(kp 
 
 _Shoulder and elbow resonance peaks dropped ~5x. The base and wrist pitch barely changed: their wobble is not only
 missing damping (next: check dither and friction on those two joints)._
+
+### Round 5: the real cause of the remaining wobble = motor cogging, and cancelling it (2026-12-10)
+
+Tests that ruled things out (same slow moves, real arm, 200 Hz logs):
+
+| Test | Result |
+|---|---|
+| Dither current / off / 2x strong | identical ripple: dither is not the cause and not the fix |
+| Control-loop timing | 5.0 +- 0.2 ms: regular, not the cause |
+| Motor stiffness kp x3 (55/40/50/15 -> 120/150/150/50, kd for damping ratio 0.9) | tracking lag 3x smaller, stalls 2-4x fewer, **but the ripple stayed the same size** |
+| Ripple vs joint angle | a sawtooth repeating every **2.86 deg** (RS06: base, shoulder, elbow) and **2.59 deg** (RS00 wrist pitch), identical on every pass |
+| Slow sweep at 3 deg/s, both directions | same pattern at the same angles in both directions (correlation 0.89-0.97 after the 0.3 deg tracking lag) |
+
+A torque that repeats every 2.86 deg of joint angle (= 40 deg rotor turn through the 9:1 gearbox / 14 detents),
+identical in both directions, is the motors' **cogging torque** (magnets pulling the rotor to detent positions).
+About 1 Nm peak-to-peak (elbow ~1.9 Nm). It is inside the motor, so controller gains could not remove it.
+
+**Fix: cogging compensation.** `tools/cogging_fit.py` fits each joint's cogging torque from slow calibration sweeps as a
+4-harmonic periodic function of the joint angle (R^2 0.87-0.98) into `cogging.yaml`; the controller adds the opposite
+torque every cycle (`cogging_comp`, gain 0.8). The stiff inner loop is kept: the softness you feel when pushing comes
+from the admittance loop, the motor loop itself should be stiff.
+
+![cogging fit](media/cogging_fit.png)
+
+| Joint | ripple RMS, stiff gains | + cogging cancel (80 %) | peak-to-peak |
+|---|---|---|---|
+| base | 0.216 deg | **0.077 deg** (-64 %) | 0.73 -> 0.32 deg |
+| shoulder | 0.108 deg | **0.044 deg** (-59 %) | 0.41 -> 0.22 deg |
+| elbow | 0.127 deg | **0.055 deg** (-56 %) | 0.47 -> 0.26 deg |
+| wrist pitch | 0.208 deg | **0.113 deg** (-46 %) | 0.74 -> 0.48 deg |
+
+Recalibrate (`--stage hold` with the sweep keys `w <joint> <deg> <deg/s>`, then `tools/cogging_fit.py`) after a motor is
+replaced or re-zeroed: the table is tied to each motor's rotor angle.

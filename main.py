@@ -77,6 +77,7 @@ def main():
     ap.add_argument("--stage", choices=["probe", "hold", "guide", "auto"], default="hold")
     ap.add_argument("--speed", type=float, default=0.25, help="auto: fraction of v_max (start slow)")
     ap.add_argument("--cycles", type=int, default=1, help="auto: repeat the pick & place mission N times")
+    ap.add_argument("--log-every", type=int, default=4, help="log one row every N control cycles (1 = 200 Hz)")
     ap.add_argument("--record", default="", help="record the webcam with a status overlay to this .mp4")
     ap.add_argument("--camera", type=int, default=0, help="webcam index for --record")
     ap.add_argument("--gravity", type=float, default=1.0,
@@ -130,6 +131,21 @@ def main():
     fc_cfg = cfg.get("friction_comp", {})
     dith_a = np.array(fc_cfg.get("dither_nm", [0.0] * n), float); dith_hz = fc_cfg.get("dither_hz", 25.0)
     dith_von = fc_cfg.get("dither_v_on", 0.02)
+    cog = cfg.get("cogging_comp", {}); cog_gain = float(cog.get("gain", 0.0)) if cog.get("enabled") else 0.0
+    cog_tab = []
+    if cog_gain > 0 and os.path.exists(os.path.join(HERE, cog.get("file", "cogging.yaml"))):
+        cdat = yaml.safe_load(open(os.path.join(HERE, cog.get("file", "cogging.yaml"))))["cogging"]
+        for j in range(n):
+            e = cdat.get(f"joint{j+1}"); cog_tab.append(None if e is None else (np.radians(e["period_deg"]), np.array(e["coef"], float)))
+        print(f"cogging compensation ON (gain {cog_gain}) for joints {[j+1 for j, e in enumerate(cog_tab) if e is not None]}")
+    def cog_ff(qq):
+        """Cancel the motors' cogging torque (periodic in joint angle, identified from slow sweeps)."""
+        out = np.zeros(n)
+        for j, e in enumerate(cog_tab):
+            if e is None: continue
+            P, c = e; ph = 2 * np.pi * qq[j] / P; H = len(c) // 2
+            out[j] = sum(c[2 * k] * np.cos((k + 1) * ph) + c[2 * k + 1] * np.sin((k + 1) * ph) for k in range(H))
+        return -cog_gain * out
     def dither(v, tnow):                                               # keeps the gearboxes from sticking while moving
         return dith_a * np.sin(2 * np.pi * dith_hz * tnow) * np.clip(np.abs(v) / dith_von, 0.0, 1.0)
     cart = None                                            # Jacobian-shaped following (see admittance.ShapedFollow)
@@ -221,6 +237,20 @@ def main():
                     data[name] = [round(float(v), 4) for v in q]
                     yaml.safe_dump(data, open(POSES, "w"), default_flow_style=None)
                     print(f"saved '{name}' = {data[name]} (deg {np.round(deg(q), 1)}) -> {POSES}")
+                elif c.startswith("w ") and args.stage == "hold" and state == "RUN":
+                    try:                                     # constant-speed sweep for calibration: max 40 deg, 1-15 deg/s
+                        _, j, dd, sp = c.split(); j = int(j) - 1; dd = float(np.clip(float(dd), -40, 40)); sp = float(np.clip(float(sp), 1, 15))
+                        tgt = q_ref.copy(); tgt[j] += np.radians(dd); tgt = safe.clip_q(tgt, q_ref)
+                        nudge = Trajectory(q_ref, tgt, np.full(n, np.radians(sp)))
+                        print(f"sweep joint{j+1} {dd:+.0f} deg at {sp:.0f} deg/s, t={tt:.2f}")
+                    except (ValueError, IndexError): print("usage: w <joint 1-6> <deg> <deg/s>")
+                elif c.startswith("k ") and args.stage == "hold" and state == "RUN":
+                    try:                                     # quick step for identification: max 5 deg, ~0.1 s
+                        _, j, dd = c.split(); j = int(j) - 1; dd = float(np.clip(float(dd), -5, 5))
+                        tgt = q_ref.copy(); tgt[j] += np.radians(dd); tgt = safe.clip_q(tgt, q_ref)
+                        nudge = Trajectory(q_ref, tgt, np.full(n, 1.5)); nudge.T = 0.12
+                        print(f"step joint{j+1} {dd:+.0f} deg at t={tt:.2f}")
+                    except (ValueError, IndexError): print("usage: k <joint 1-6> <deg>")
                 elif c.startswith("m ") and args.stage == "hold" and state == "RUN":
                     try:
                         _, j, dd = c.split(); j = int(j) - 1; dd = float(np.clip(float(dd), -15, 15))
@@ -362,7 +392,7 @@ def main():
                     print(f"!! tracking error {np.round(deg(q_tgt - q), 1)} deg -> FLOAT"); state = "FLOAT"; continue
                 # ---------- impedance inner loop via MIT mode ----------
                 qd_des = np.clip(qd_ref + xd, -vmax, vmax)
-                tff = g + fric_ff(qd_des) + dither(qd_des, tt)   # gravity + friction feedforward + dither while moving
+                tff = g + fric_ff(qd_des) + dither(qd_des, tt) + cog_ff(q)   # gravity + friction + dither + cogging cancel
                 q_des = safe.torque_safe_q(q_tgt, q, tff, kp)
                 arm.send_mit(q_des, qd_des, kp, kd, tff)
                 tau_cmd = kp * (q_des - q) + kd * (qd_des - qd) + tff; qd_des_prev = qd_des
@@ -380,7 +410,7 @@ def main():
             if rec is not None and k % 10 == 0:
                 step = task.settle_name() if (args.stage == "auto" and not task.finished() and task.steps[task.i][0] != "grip") else ""
                 rec.status = (f"{args.stage.upper()}  {state}  {mode.name}" + (f"  cycle {cycle}/{args.cycles}  -> {step}" if args.stage == "auto" else ""))
-            if k % 4 == 0:
+            if k % max(args.log_every, 1) == 0:
                 inf = arm.info(); stc = [s if s is not None else -1 for s in inf.get("status", [-1] * n)]
                 tmp = [s if s is not None else -1 for s in inf.get("temp", [-1] * n)]
                 log.append(np.concatenate([[tt, ["RUN", "FLOAT", "PARK"].index(state), mode.value],
