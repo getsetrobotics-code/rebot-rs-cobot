@@ -5,19 +5,32 @@ from enum import Enum
 class Mode(Enum):
     AUTO = 1; HOLD = 2; COMPLIANT = 3; RETURN_HOME = 4
 
+RAMP = 0.3                                     # fraction of a move spent speeding up (and slowing down)
+
+def profile(u, r=RAMP):
+    """Smooth trapezoid on u in [0,1]: cosine speed ramps (acceleration continuous), constant cruise.
+       Returns h(u) (0..1) and dh/du. Peak dh/du = 1/(1-r) = 1.43 for r=0.3 (min-jerk: 1.875),
+       so far less time is spent crawling at low speed (where the gearboxes stick)."""
+    u = min(max(u, 0.0), 1.0); V = 1.0 / (1.0 - r)
+    if u < r:
+        return V * (u / 2 - r / (2 * np.pi) * np.sin(np.pi * u / r)), V * (1 - np.cos(np.pi * u / r)) / 2
+    if u > 1 - r:
+        w = 1 - u; return 1 - V * (w / 2 - r / (2 * np.pi) * np.sin(np.pi * w / r)), V * (1 - np.cos(np.pi * w / r)) / 2
+    return V * r / 2 + V * (u - r), V
+
 class Trajectory:
-    """Min-jerk move whose phase advances by dt*speed_scale -> smooth slow-down/stop/resume."""
+    """Point-to-point move with the smooth trapezoid profile; phase advances by dt*speed_scale
+       -> smooth slow-down/stop/resume."""
     def __init__(self, q0, q1, vmax):
         self.q0, self.q1 = np.array(q0), np.array(q1)
-        self.T = max(1.0, 1.875 * float(np.max(np.abs(self.q1 - self.q0) / vmax)))
+        self.T = max(1.0, float(np.max(np.abs(self.q1 - self.q0) / vmax)) / (1.0 - RAMP))
         self.s = 0.0
     @property
     def done(self): return self.s >= 1.0
     def step(self, dt, scale):
-        self.s = min(1.0, self.s + dt * scale / self.T); s = self.s
-        h = 10 * s**3 - 15 * s**4 + 6 * s**5
-        dh = (30 * s**2 - 60 * s**3 + 30 * s**4) / self.T
-        return self.q0 + (self.q1 - self.q0) * h, (self.q1 - self.q0) * dh * scale
+        self.s = min(1.0, self.s + dt * scale / self.T)
+        h, dh = profile(self.s)
+        return self.q0 + (self.q1 - self.q0) * h, (self.q1 - self.q0) * dh / self.T * scale
 
 class ViaTrajectory:
     """Smooth path through several poses WITHOUT stopping at the intermediate ones.
@@ -25,14 +38,28 @@ class ViaTrajectory:
     Velocity at an intermediate pose = blend * average of the neighbouring segment slopes, and 0 for a joint
     that reverses direction there (no overshoot). Endpoints start and stop at rest. Phase advances by
     dt * scale, so slowing down / pausing / resuming stays smooth like Trajectory."""
-    def __init__(self, points, vmax, blend=0.8, tmin=0.8):
+    def __init__(self, points, vmax, blend=0.8, tmin=0.8, snap_deg=2.0):
         P = [np.array(p, float) for p in points]; self.P = P; n = len(P) - 1
         self.T = [max(tmin, 1.6 * float(np.max(np.abs(P[i + 1] - P[i]) / vmax))) for i in range(n)]
         V = [np.zeros_like(P[0]) for _ in P]
         for i in range(1, n):
             a = (P[i] - P[i - 1]) / self.T[i - 1]; b = (P[i + 1] - P[i]) / self.T[i]
             v = blend * 0.5 * (a + b); v[np.sign(a) * np.sign(b) <= 0] = 0.0; V[i] = v
-        self.V = V; self.t = 0.0; self.seg = 0; self.Ttot = sum(self.T)
+        self.V = V
+        # sample the geometric path, then re-time it: l = "time at full speed" along the path
+        Q, segid = [], []
+        for i, T in enumerate(self.T):
+            for u in np.linspace(0, 1, 300, endpoint=(i == n - 1)):
+                Q.append(self._eval(i, u, T)[0]); segid.append(i)
+        Q = np.array(Q); vmax = np.asarray(vmax, float)
+        start, end = Q[0], Q[-1]
+        tiny = (np.max(np.abs(Q - start), axis=0) < np.radians(snap_deg)) & (np.abs(end - start) < np.radians(snap_deg))
+        self.tiny, self.q_start, self.q_end, self.snap_T = tiny, start, end, 0.5
+        dl = np.max(np.abs(np.diff(Q[:, ~tiny], axis=0)) / vmax[~tiny], axis=1) if np.any(~tiny) else np.zeros(len(Q) - 1)
+        l = np.concatenate([[0.0], np.cumsum(np.maximum(dl, 1e-9))])
+        self.Q, self.l, self.L, self.segid = Q, l, l[-1], np.array(segid)
+        self.dQ = np.gradient(Q, l, axis=0)
+        self.Ttot = max(tmin, self.L / (1.0 - RAMP)); self.t = 0.0; self.seg = 0
     @property
     def done(self): return self.t >= self.Ttot
     def _eval(self, i, u, T):
@@ -44,11 +71,15 @@ class ViaTrajectory:
         return h00*p0 + h01*p1 + h10*v0 + h11*v1, (d00*p0 + d01*p1 + d10*v0 + d11*v1) / T
     def step(self, dt, scale):
         self.t = min(self.Ttot, self.t + dt * scale)
-        acc = 0.0
-        for i, T in enumerate(self.T):
-            if self.t <= acc + T or i == len(self.T) - 1:
-                self.seg = i; u = min(max((self.t - acc) / T, 0.0), 1.0); q, qd = self._eval(i, u, T); return q, qd * scale
-            acc += T
+        h, dh = profile(self.t / self.Ttot); lnow = self.L * h; ldot = self.L * dh / self.Ttot
+        k = min(int(np.searchsorted(self.l, lnow)), len(self.l) - 1); self.seg = int(self.segid[k])
+        q = np.array([np.interp(lnow, self.l, self.Q[:, j]) for j in range(self.Q.shape[1])])
+        qd = np.array([np.interp(lnow, self.l, self.dQ[:, j]) for j in range(self.Q.shape[1])]) * ldot
+        if np.any(self.tiny):                    # tiny moves: done quickly at the start instead of creeping
+            hs, dhs = profile(self.t / self.snap_T)
+            q[self.tiny] = self.q_start[self.tiny] + (self.q_end[self.tiny] - self.q_start[self.tiny]) * hs
+            qd[self.tiny] = (self.q_end[self.tiny] - self.q_start[self.tiny]) * dhs / self.snap_T
+        return q, qd * scale
 
 class PickPlace:
     """Sequence: home -> above_pick -> pick -> grip -> above_pick -> above_place -> place -> release -> home.
