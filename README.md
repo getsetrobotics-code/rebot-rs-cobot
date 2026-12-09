@@ -98,7 +98,7 @@ Two control loops stacked, plus a "touch sensor" made from motor currents:
           taught waypoints                         your hand
                  |                                     |
         +--------v---------+                           | (pushes the arm)
-        |  Mission planner |  min-jerk trajectory      |
+        |  Mission planner |  smooth path, q_ref(t)    |
         |  + supervisor    |  q_ref(t)                 |
         +--------+---------+                           |
                  |  q_ref                              |
@@ -272,7 +272,7 @@ the base (the elbow heats less).
 ## 7. Recording a video
 
 ```bash
-$P main.py --backend motorbridge --stage auto --speed 0.25 --cycles 2 --record media/mission.mp4
+$P main.py --backend motorbridge --stage auto --speed 0.5 --cycles 2 --record media/mission.mp4
 ```
 
 `recorder.py` records in its own thread and writes the controller state on the
