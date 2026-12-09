@@ -474,7 +474,7 @@ within 0.4 deg on every joint):
 | Joints asked to crawl at 1-6 deg/s (stick-slip) | smooth trapezoid profile, re-timed paths, speed 0.5 | stalls 25 % -> 4 % |
 | Soft motor loop (kp 3x below Seeed defaults) + weak damping | kp 120/150/150/50, kd for damping ratio 0.9 | lag 3x smaller, stalls ~0 |
 | **Motor cogging torque** (2.86 deg period, ~1 Nm) | cogging compensation from a calibration sweep | ripple -70 % |
-| Jolt when touched | S-ramp, accel limit, 0.3 s ease-out | 252 -> ~90-170 deg/s^2 |
+| Jolt when touched | S-curve ease-out of path and return (0.5 s), follow ramp 0.6 s, accel limit 1.8 rad/s^2 | mean 252 -> 133, max 313 -> 170 deg/s^2 |
 
 ---
 
