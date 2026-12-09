@@ -79,7 +79,8 @@ def main():
     ap.add_argument("--cycles", type=int, default=1, help="auto: repeat the pick & place mission N times")
     ap.add_argument("--log-every", type=int, default=4, help="log one row every N control cycles (1 = 200 Hz)")
     ap.add_argument("--record", default="", help="record the webcam with a status overlay to this .mp4")
-    ap.add_argument("--camera", type=int, default=0, help="webcam index for --record")
+    ap.add_argument("--camera", default="http://127.0.0.1:8792/cam/top.mjpg",
+                    help="for --record: webcam index (e.g. 0) or an MJPEG URL (default: nwaves-cams stream, shares the camera)")
     ap.add_argument("--gravity", type=float, default=1.0,
                     help="gravity feed-forward scale 0..1 (0 = pure PD, to verify the gravity model safely)")
     ap.add_argument("--park-to", choices=["start", "rest"], default="start",
@@ -114,7 +115,8 @@ def main():
     if args.record:
         from recorder import Recorder
         import builtins
-        rec = Recorder(args.record, camera=args.camera); rec.start(); _print = builtins.print
+        cam = int(args.camera) if str(args.camera).isdigit() else args.camera
+        rec = Recorder(args.record, camera=cam); rec.start(); _print = builtins.print
         def _rec_print(*a, **k):                           # event lines also go onto the video
             _print(*a, **k); s = " ".join(str(x) for x in a)
             if s and not s.startswith(("t=", " ")): rec.event(s[:90])

@@ -24,7 +24,21 @@ class Recorder:
         self._run = False
         if self._t: self._t.join(timeout=3)
 
+    def _mjpeg(self, url):
+        """Frames from an MJPEG HTTP stream (e.g. nwaves-cams http://127.0.0.1:8792/cam/top.mjpg): shares the camera."""
+        import urllib.request, cv2, numpy as np
+        s = urllib.request.urlopen(url, timeout=5); buf = b""
+        while self._run:
+            buf += s.read(16384)
+            a = buf.find(b"\xff\xd8"); b = buf.find(b"\xff\xd9", a + 2)
+            if a >= 0 and b > a:
+                jpg, buf = buf[a:b + 2], buf[b + 2:]
+                f = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
+                if f is not None: yield f
+            elif len(buf) > 4_000_000: buf = buf[-200_000:]
     def _loop(self):
+        if isinstance(self.camera, str) and self.camera.startswith("http"):
+            return self._loop_stream()
         try:
             import cv2
             cap = cv2.VideoCapture(self.camera, cv2.CAP_V4L2)
@@ -48,5 +62,28 @@ class Recorder:
                 out.write(f); self.frames += 1
             out.release(); cap.release()
             print(f"[rec] saved {self.frames} frames ({self.frames / max(time.time() - t0, 1e-3):.1f} fps) -> {self.path}")
+        except Exception as e:
+            self.error = str(e); print(f"[rec] NOT recording: {e}  (the arm keeps running)")
+
+    def _loop_stream(self):
+        try:
+            import cv2
+            frames = self._mjpeg(self.camera); f = next(frames); h, w = f.shape[:2]
+            out = cv2.VideoWriter(self.path, cv2.VideoWriter_fourcc(*"mp4v"), self.fps, (w, h))
+            t0 = time.time(); print(f"[rec] recording {w}x{h} from {self.camera} -> {self.path}")
+            nxt = t0
+            for f in frames:
+                now = time.time()
+                with self._lock: ev = [e for e in self._events if now - e[0] < 3.0]
+                s = w / 1280.0
+                cv2.rectangle(f, (0, 0), (w, int((44 + 34 * len(ev)) * s)), (0, 0, 0), -1)
+                cv2.putText(f, f"{now - t0:6.1f}s  {self.status}", (8, int(32 * s)), cv2.FONT_HERSHEY_SIMPLEX, 0.9 * s, (255, 255, 255), 1)
+                for k, (_, txt) in enumerate(ev):
+                    cv2.putText(f, txt, (8, int((70 + 34 * k) * s)), cv2.FONT_HERSHEY_SIMPLEX, 0.85 * s, (80, 220, 255), 1)
+                while nxt <= now:                        # constant frame rate in the file (repeat if the stream lags)
+                    out.write(f); self.frames += 1; nxt += 1.0 / self.fps
+                if not self._run: break
+            out.release()
+            print(f"[rec] saved {self.frames} frames -> {self.path}")
         except Exception as e:
             self.error = str(e); print(f"[rec] NOT recording: {e}  (the arm keeps running)")

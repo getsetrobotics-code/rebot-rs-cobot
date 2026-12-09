@@ -47,9 +47,10 @@ and resumed, pick/place reached within 1 deg, gripper opening/closing, no faults
 | `guide` | **Hand-guiding**: push the arm and it follows, let go and it stays. Teach poses with `s <name>`. |
 | `auto`  | **Mission**: open gripper, go above the object, down, close gripper, up, over, down, open, up, home. Push it any time: it follows you, then returns to its path and continues. |
 
-![highlight](media/highlight.gif)
+![final smooth mission](media/final_highlight.gif)
 
-More pictures and videos: [section 7](#7-recording-a-video).
+_Final version (2026-12-10, 2.5x speed): smooth continuous mission, pick and place, a hand pushes the arm, it follows,
+returns to its path and resumes. More pictures and videos: [section 7](#7-recording-a-video)._
 
 ---
 
@@ -244,7 +245,7 @@ the base (the elbow heats less).
 $P main.py --backend motorbridge --stage auto --speed 0.25 --cycles 2 --record media/mission.mp4
 ```
 
-`recorder.py` records the webcam (Brio 100, index 0) in its own thread and writes the controller state on the
+`recorder.py` records in its own thread and writes the controller state on the
 video: mode, cycle, next waypoint, and the events ("touched -> following you", "released -> returning to
 the path", "at pick: err ...", "gripper CLOSE"). If the camera cannot be opened, the arm still runs normally
 and a warning is printed.
@@ -255,11 +256,25 @@ ffmpeg -i media/mission.mp4 -c:v libx264 -crf 23 -pix_fmt yuv420p media/mission_
 ffmpeg -i media/mission.mp4 -vf "fps=10,scale=640:-1" media/mission.gif
 ```
 
-Note: on dexstro the `rebot-teleop` Docker container (teleop web app, port 8800) also opens `/dev/video0`.
-While it runs, the webcam is busy and nothing can be recorded. Stop it for the recording
-(`docker stop rebot-teleop`, `docker start rebot-teleop` afterwards).
+Camera source (`--camera`): by default the recorder reads the **nwaves-cams** stream
+`http://127.0.0.1:8792/cam/top.mjpg` (the Brio 100 shared through the NWaves camera service, many readers at once), so it
+never fights other programs for the webcam. `--camera 0` opens the webcam directly instead; that only works if nothing
+else holds `/dev/video0` (on dexstro `nwaves-cams` and the `rebot-teleop` container both do).
 
-**Media** (recorded 2026-12-09, 2 missions at 25 % speed, 6 pushes, cube picked and placed in the box)
+**Final run** (2026-12-10, after the smoothness work: stiff motor loop, cogging cancellation, continuous paths, speed 0.5;
+2 missions, 12 pushes, pick/place within 0.4 deg, every push followed, returned and resumed)
+
+| | |
+|---|---|
+| ![pick](media/final_01_pick_grip.jpg) | ![push](media/final_02_hand_push_following.jpg) |
+| At `pick`: settled, gripper CLOSE | A hand pushes the arm: "touched -> following you" |
+| ![return](media/final_03_returning_to_path.jpg) | ![place](media/final_04_place_release.jpg) |
+| Released: "returning to the path" | At `place`: gripper OPEN, cube in the box |
+
+Videos: [`media/final_mission_h264.mp4`](media/final_mission_h264.mp4) (whole run, 100 s) and
+[`media/final_highlight_2x.mp4`](media/final_highlight_2x.mp4) (18 s highlight).
+
+**First recorded run** (2026-12-09, before the smoothness work: 2 missions at 25 % speed, 6 pushes)
 
 ![highlight: push, follow, return, grasp](media/highlight.gif)
 
