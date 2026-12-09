@@ -77,6 +77,8 @@ def main():
     ap.add_argument("--stage", choices=["probe", "hold", "guide", "auto"], default="hold")
     ap.add_argument("--speed", type=float, default=0.25, help="auto: fraction of v_max (start slow)")
     ap.add_argument("--cycles", type=int, default=1, help="auto: repeat the pick & place mission N times")
+    ap.add_argument("--record", default="", help="record the webcam with a status overlay to this .mp4")
+    ap.add_argument("--camera", type=int, default=0, help="webcam index for --record")
     ap.add_argument("--gravity", type=float, default=1.0,
                     help="gravity feed-forward scale 0..1 (0 = pure PD, to verify the gravity model safely)")
     ap.add_argument("--park-to", choices=["start", "rest"], default="start",
@@ -107,6 +109,15 @@ def main():
     va = 1 - np.exp(-2 * np.pi * cfg["observer"]["vel_lowpass_hz"] * dt)
     use_meas = real and cfg["observer"]["tau_source"] == "measured"
 
+    rec = None
+    if args.record:
+        from recorder import Recorder
+        import builtins
+        rec = Recorder(args.record, camera=args.camera); rec.start(); _print = builtins.print
+        def print(*a, **k):                                # event lines also go onto the video
+            _print(*a, **k); s = " ".join(str(x) for x in a)
+            if s and not s.startswith(("t=", " ")): rec.event(s[:90])
+        globals()["print"] = print
     arm = make_arm(cfg, model)
     obs = MomentumObserver(model, cfg["observer"], gravity_fn=grav); adm = Admittance(cfg, n, dt)
     db_guide = np.array(cfg["admittance"]["deadband"], float)
@@ -283,7 +294,10 @@ def main():
                             print("task done -> parking"); state = "PARK"; park = Trajectory(q_des, park_target, vpark); park_wait = 0.0
                         else:
                             q_ref, qd_ref = out
-                            if task.gripper_cmd is not None: arm.set_gripper(task.gripper_cmd); task.gripper_cmd = None
+                            if task.gripper_cmd is not None:
+                                if task.gripper_cmd != getattr(task, "_last_grip", None):
+                                    print("gripper " + ("OPEN" if task.gripper_cmd > 0.5 else "CLOSE")); task._last_grip = task.gripper_cmd
+                                arm.set_gripper(task.gripper_cmd); task.gripper_cmd = None
                             if task.settle is not None:           # arrived: slow integral removes the stiction offset
                                 err = task.settle - q; settle_t += dt
                                 integ = np.clip(integ + ki_settle * err * dt, -0.07, 0.07)
@@ -327,6 +341,9 @@ def main():
                     line += (f"\n        tau_meas={np.round(tau_meas, 2)} g_model={np.round(grav(q), 2)} "
                              f"ff_sent={np.round(g, 2)} q[deg]={np.round(deg(q), 1)} q_err[deg]={np.round(deg(q_ref - q), 1)}")
                 print(line)
+            if rec is not None and k % 10 == 0:
+                step = task.steps[task.i][1] if (args.stage == "auto" and not task.finished()) else ""
+                rec.status = (f"{args.stage.upper()}  {state}  {mode.name}" + (f"  cycle {cycle}/{args.cycles}  -> {step}" if args.stage == "auto" else ""))
             if k % 4 == 0:
                 inf = arm.info(); stc = [s if s is not None else -1 for s in inf.get("status", [-1] * n)]
                 tmp = [s if s is not None else -1 for s in inf.get("temp", [-1] * n)]
@@ -341,6 +358,7 @@ def main():
                 if slack < -0.05: t_next = time.perf_counter()        # don't try to catch up a long stall
     finally:
         percep.stop()
+        if rec is not None: rec.stop()
         if state == "PARK" or not real:
             arm.disable(); print("motors disabled")
         else:

@@ -1,0 +1,386 @@
+# reBot B601-RS cobot: impedance + admittance control on the real arm
+
+A 6-axis reBot Arm **B601-RS** (Seeed, RobStride motors) that behaves like a **collaborative robot (cobot)**:
+
+- it runs a **pick-and-place mission** on its own (taught by hand),
+- you can **push it at any time**: it stops fighting, **moves along with your hand**,
+- when you **let go** it **drives back to where it left its path and resumes the mission**,
+- you can **teach it by hand** (hand-guiding) and save poses,
+- a **hard shove** (collision) makes it go soft at once and wait.
+
+There is **no force/torque sensor**. The arm "feels" your hand from the motor currents alone
+(momentum observer + an identified gravity model).
+
+Status (2026-12-09): working on the real arm. 3 full missions in a row, 6 pushes, each one followed
+and resumed, pick/place reached within 1 deg, gripper opening/closing, no faults.
+
+---
+
+## Contents
+1. [What it does (demo)](#1-what-it-does)
+2. [Hardware and software used](#2-hardware-and-software-used)
+3. [How it works: the method](#3-how-it-works-the-method)
+4. [How it reacts when you push it](#4-how-it-reacts-when-you-push-it)
+5. [Quick start](#5-quick-start)
+6. [Bring-up procedure (step by step, how we did it)](#6-bring-up-procedure)
+7. [Recording a video](#7-recording-a-video)
+8. [Configuration and tuning](#8-configuration-and-tuning)
+9. [Safety design](#9-safety-design)
+10. [Measured results](#10-measured-results)
+11. [Problems we hit and how they were fixed](#11-problems-we-hit-and-fixes)
+12. [Where you can use this](#12-where-you-can-use-this)
+13. [Limitations and next steps](#13-limitations-and-next-steps)
+14. [File map](#14-file-map)
+
+---
+
+## 1. What it does
+
+| Mode (`--stage`) | What happens |
+|---|---|
+| `probe` | Read-only. Motors stay **off**. Prints joint angles, gripper position, temperatures. |
+| `hold`  | Motors on, the arm holds its pose with gravity compensation. Push it: it springs back. |
+| `guide` | **Hand-guiding**: push the arm and it follows, let go and it stays. Teach poses with `s <name>`. |
+| `auto`  | **Mission**: open gripper, go above the object, down, close gripper, up, over, down, open, up, home. Push it any time: it follows you, then returns to its path and continues. |
+
+Demo media: see [section 7](#7-recording-a-video) (`media/`).
+
+---
+
+## 2. Hardware and software used
+
+**Hardware**
+
+| Part | Details |
+|---|---|
+| Arm | Seeed reBot Arm **B601-RS**, 6 DOF + gripper |
+| Joints 1-3 (base, shoulder, elbow) | RobStride **RS06** (36 Nm peak) |
+| Joints 4-6 (wrist pitch, wrist yaw, wrist roll) | RobStride **RS00** (14 Nm peak) |
+| Gripper | RobStride RS00, motor id 7 |
+| CAN adapter | CANable flashed with PCAN firmware = **PCAN-USB**, Linux `can0`, **1 Mbit/s** |
+| Computer | `dexstro` (NVIDIA GB10, Ubuntu, aarch64) |
+| Camera (recording only) | Logitech **Brio 100** USB webcam |
+
+CAN IDs: motors 1-7, host id `0xFD`. Joint angles use the URDF convention (all signs +1, zero = folded on the rest stops).
+
+**Software**
+
+| Component | Use |
+|---|---|
+| Python 3.12 venv `~/rebot-holoscan/.venv-holoscan` | runs everything |
+| `motorbridge` 0.5.6 (Seeed) | RobStride CAN driver: MIT command, enable/disable, parameter read |
+| `pinocchio` 4.1 | URDF kinematics + dynamics: gravity g(q), mass matrix M(q), Coriolis, forward kinematics |
+| `numpy`, `pyyaml` | maths, config |
+| `opencv` (cv2) | webcam recording (optional) |
+| Seeed URDF `ReBot_Arm_RS.urdf` | robot model (`~/robots/rebotarm_ros2/third_party/reBotArm_control_py/urdf/RS/`) |
+
+No ROS needed. One Python process, one 200 Hz control loop.
+
+---
+
+## 3. How it works: the method
+
+Two control loops stacked, plus a "touch sensor" made from motor currents:
+
+```
+          taught waypoints                         your hand
+                 |                                     |
+        +--------v---------+                           | (pushes the arm)
+        |  Mission planner |  min-jerk trajectory      |
+        |  + supervisor    |  q_ref(t)                 |
+        +--------+---------+                           |
+                 |  q_ref                              |
+                 v                                     |
+        +------------------+   x (compliance offset)   |
+        |   ADMITTANCE     |<---- tau_ext (estimated)--+---+
+        | M x''+D x'+K x = |                               |
+        |      tau_ext     |                               |
+        +--------+---------+                               |
+                 | q_des = q_ref + x                       |
+                 v                                         |
+        +------------------+   MIT command per motor       |
+        |   IMPEDANCE      |   (q_des, qd_des, kp, kd,     |
+        | (inside motor,   |    tau_ff = g(q))             |
+        |  kHz)            |                               |
+        +--------+---------+                               |
+                 v                                         |
+              6 motors  --- position, motor torque -->  MOMENTUM OBSERVER
+                                                        (estimates tau_ext)
+```
+
+### 3.1 Inner loop: joint impedance (inside each motor)
+Each RobStride motor runs **MIT mode**: it computes its own torque at kHz rate
+
+    tau = kp (q_des - q) + kd (qd_des - qd) + tau_ff
+
+We send `q_des, qd_des, kp, kd, tau_ff` at 200 Hz. `tau_ff = g(q)` is the **gravity compensation**, so the
+motors carry the arm's weight and the springs (`kp`) only deal with errors. The arm feels like a
+spring-damper around the commanded pose (an "impedance").
+
+### 3.2 Gravity model (identified on this arm)
+The URDF masses were wrong. Measured on the real arm, holding still in many poses:
+- the **forearm is ~1.5x heavier** than the URDF (the URDF most likely misses the elbow motor/cables),
+- the **upper-arm centre of mass is 78 mm further out**,
+- the wrist + gripper are close (x1.03).
+
+These three numbers were fitted by least squares on 601 still poses (`gravity_model` in `config.yaml`) and are
+applied to the Pinocchio model, so gravity **and** the mass matrix are corrected. With it, the gravity
+error at a stretched pose dropped from 1.45 Nm to 0.09 Nm.
+
+### 3.3 Touch sensing without a sensor: momentum observer
+Generalized momentum `p = M(q) qd`. With the motor torques `tau_m` (from the motor feedback) the observer
+
+    r = K ( p - p0 - INT( tau_m + C(q,qd)^T qd - g(q) - tau_friction + r ) dt )
+
+converges to the **external torque** `tau_ext` on every joint (your hand, an obstacle). Gain K = 40 1/s,
+friction = viscous + smoothed Coulomb model. Velocity is a filtered finite difference of positions
+(RobStride's velocity feedback was not trusted).
+
+### 3.4 Outer loop: admittance
+The external torque is turned into **motion**. Per joint, a virtual mass-damper(-spring)
+
+    M x'' + D x' + K x = tau_ext,      q_des = q_ref + x
+
+- during the mission `K = K_auto`: small pushes are absorbed and spring back to the path,
+- when you really touch it (`touched`), `K = 0`: **it floats with your hand** (speed limited to 0.6 rad/s),
+- a **deadband** ignores the few tenths of Nm of model error and gearbox stiction.
+
+### 3.5 Supervisor (the cobot behaviour)
+States: `AUTO` (mission), `COMPLIANT` (following you), `HOLD`, `RETURN_HOME`, plus `FLOAT` (fault) and `PARK`.
+- **touched** (filtered tau_ext above deadband + threshold on any joint) -> `COMPLIANT`, mission paused,
+- **released** (no touch for 1.5 s) -> drive back to the exact point where it left the path, then resume the
+  mission where it was (same trajectory, same phase),
+- **arrived at a waypoint** -> settle: a slow integral on the position error removes the gearbox stiction offset
+  until the arm is within 1 deg (pick/place) or 2.5 deg (others), max 3 s,
+- **grip steps** -> gripper open/close with a 1 Nm torque limit.
+
+---
+
+## 4. How it reacts when you push it
+
+| What you do | Torque needed | What the arm does |
+|---|---|---|
+| Light touch during the mission | below ~2.3 Nm base/shoulder, ~2.6 Nm elbow | absorbs it (spring), stays on its path |
+| Firm push (~9 N at the forearm) | above that | **"touched -> following you"**: floats with your hand, light feel |
+| Let go | no touch for 1.5 s | **"released -> returning to the path"**, then **"back on the path -> resuming"** |
+| Push again while it returns | | follows you again, still returns to the *original* path point |
+| Hard shove / collision | > 8 Nm (base, shoulder), 6 Nm (elbow), 3/2/1.5 Nm (wrist) | **E-STOP -> FLOAT**: no spring, gravity compensation only, latched until `r` |
+| Hand-guiding (`guide`) | ~1.3 Nm to start | follows, stays where you leave it |
+
+Why two thresholds (auto vs guide): when the motors drive the arm along the path, gearbox stiction makes the
+observer read up to ~1.4-1.7 Nm even with nobody touching. The mission therefore uses a larger deadband to
+*start* following; once it follows, it switches to the light guide deadband so it is easy to move.
+
+---
+
+## 5. Quick start
+
+On dexstro, arm folded on its rest, power on, you next to the arm.
+
+```bash
+# after every reboot of dexstro (needs sudo):
+sudo ip link set can0 up type can bitrate 1000000
+
+cd ~/admittance_cobot
+P=~/rebot-holoscan/.venv-holoscan/bin/python
+
+$P main.py --backend motorbridge --stage probe                    # read-only check
+$P main.py --backend motorbridge --stage guide                    # hand-guide / teach
+$P main.py --backend motorbridge --stage auto --speed 0.25 --cycles 3     # mission (type g)
+$P main.py --backend motorbridge --stage auto --speed 0.25 --cycles 3 --record media/run.mp4
+```
+
+**Keys** (type + Enter): `g` start mission, `q` park & disable, `r` resume after FLOAT,
+`s <name>` save current pose, `m <joint> <deg>` nudge a joint (hold stage), `x` exit leaving motors ON (emergency only), `h` help.
+Ctrl-C = `q`. A second Ctrl-C while parking = `x`.
+
+Remote/scripted control: start with `tail -f /tmp/cobot_keys | $P main.py ...` and send keys with
+`echo g >> /tmp/cobot_keys` (this is how the runs were operated from another machine).
+
+Simulation (no arm): `$P main.py --backend sim --stage auto --demo-touch --keys "1:g" --duration 60`.
+
+---
+
+## 6. Bring-up procedure
+
+This is the order we used. Each step was checked before the next one; the motors were never commanded
+before the previous step passed.
+
+| Step | Command | What we checked | Result |
+|---|---|---|---|
+| 0 Bus | `ip -d link show can0`, RobStride ping | adapter, bitrate, all 7 motors answer | OK, rest reads ~0 deg |
+| 1 Probe (motors off) | `--stage probe` | move each joint by hand: direction and zero match the URDF | all signs +1, zero = folded |
+| 2a Hold, no gravity | `--stage hold --gravity 0`, nudges `m 3 15`, `m 2 15` | measured motor torque vs model gravity: same sign? | same sign, within 13 % |
+| 2b Hold, gravity on | `--stage hold` + nudges | tracking error, noise floor | <= 1 deg settled, noise 0.05-0.27 Nm |
+| 3 Guide | `--stage guide` | feel, drift after release, teach 6 poses | tuned damping/thresholds, poses saved |
+| 4 Auto | `--stage auto --speed 0.25` | full mission, pushes, accuracy, temperature | 3 cycles, 6 pushes OK, pick/place <= 1 deg |
+
+Taught poses (`taught_poses.yaml`, joint angles in rad; gripper tip position from the base):
+
+| Pose | gripper x, y, z [m] |
+|---|---|
+| rest / home | 0.30, 0.01, 0.22 (folded) |
+| above_pick | 0.31, -0.13, 0.11 |
+| pick | 0.32, -0.15, 0.05 |
+| above_place | 0.32, -0.02, 0.14 |
+| place | 0.33, -0.01, 0.07 |
+
+To re-teach: `--stage guide`, move the arm, let go, wait 2 s, `s <name>`. Keep pick/place within ~0.35 m of
+the base (the elbow heats less).
+
+---
+
+## 7. Recording a video
+
+```bash
+$P main.py --backend motorbridge --stage auto --speed 0.25 --cycles 2 --record media/mission.mp4
+```
+
+`recorder.py` records the webcam (Brio 100, index 0) in its own thread and writes the controller state on the
+video: mode, cycle, next waypoint, and the events ("touched -> following you", "released -> returning to
+the path", "at pick: err ...", "gripper CLOSE"). If the camera cannot be opened, the arm still runs normally
+and a warning is printed.
+
+Make a small H.264 + GIF for sharing:
+```bash
+ffmpeg -i media/mission.mp4 -c:v libx264 -crf 23 -pix_fmt yuv420p media/mission_h264.mp4
+ffmpeg -i media/mission.mp4 -vf "fps=10,scale=640:-1" media/mission.gif
+```
+
+Note: on dexstro the `rebot-teleop` Docker container (teleop web app, port 8800) also opens `/dev/video0`.
+While it runs, the webcam is busy and nothing can be recorded. Stop it for the recording
+(`docker stop rebot-teleop`, `docker start rebot-teleop` afterwards).
+
+**Media**
+
+<!-- MEDIA: filled in after the recorded run -->
+_No recording yet: the webcam was held by `rebot-teleop` on 2026-12-09._
+
+---
+
+## 8. Configuration and tuning
+
+Everything is in `config.yaml`. The values that matter most:
+
+| Key | Value | Meaning / when to change |
+|---|---|---|
+| `impedance.kp` / `kd` | 40/40/30/15/10/8, 2/2/1.5/0.8/0.5/0.4 | joint stiffness/damping (inside the motor) |
+| `gravity_model` | forearm x1.497, wrist x1.031, link2 COM +78 mm | re-fit if you add a tool or payload |
+| `admittance.D` | 3/3/2.2/0.8/0.6/0.5 | **lower = lighter** to push, higher = heavier |
+| `admittance.M` | 0.6/0.6/0.4/0.15/0.1/0.08 | virtual inertia (smoothness) |
+| `admittance.deadband` | 0.6/0.7/0.7/0.2/0.15/0.1 Nm | guide mode; raise if it drifts alone |
+| `admittance.deadband_auto` | 1.6/1.6/1.9/0.8/0.35/0.5 Nm | mission; raise if it stops by itself, lower to react to lighter touches |
+| `supervisor.contact_thr_nm` | 0.7/0.7/0.7/0.4/0.3/0.3 Nm | extra torque above the deadband = touch |
+| `supervisor.release_time_s` | 1.5 s | time without touch before it returns |
+| `supervisor.estop_tau_nm` | 8/8/6/3/2/1.5 Nm | collision level -> FLOAT |
+| `settle.ki` / `timeout_s` | 1.5 1/s, 3 s | waypoint accuracy |
+| `gripper.tau_max` | 1.0 Nm | grip force; raise for heavier objects |
+| `gripper.closed_rad` / `open_rad` | -0.10 / 5.13 rad | gripper range, calibrated by hand |
+| `limits.v_max` x `--speed` | 0.8 rad/s x 0.25 | mission speed |
+| `hardware.max_temp_c` | 65 C | above: park and disable |
+
+---
+
+## 9. Safety design
+
+- **Staged start**: read-only probe first, motors enabled one at a time (joint 6 -> 1), each immediately holding its
+  measured pose; start-up is aborted (motors off) if anything moves > 3 deg.
+- **No jumps**: every motion starts from the measured pose; joint limits allow a joint already resting on its stop
+  to stay there.
+- **Torque limit that really works**: the motor computes its own PD torque, so the commanded position is limited
+  to `|kp (q_des - q) + g| <= tau_max` per joint.
+- **Never drops the arm**: `q` / Ctrl-C / end of mission = slow joint-space **park** back to the start pose, then
+  disable. Faults go to FLOAT (gravity comp) or HOLD, never straight to "motors off" in the air.
+- **Collision**: estimated external torque above `estop_tau_nm` -> FLOAT, latched until `r`.
+- **Tracking error** > 0.35 rad for 0.3 s -> FLOAT.
+- **Temperature**: > 65 C -> park + disable (so the elbow can cool on its stops); > 50 C at start -> refuse to run.
+- **Comm watchdog**: no CAN frames for 100 ms -> exit (motors keep their last command).
+- **Gripper**: 1 Nm grip limit; if its reading is outside the calibrated range after power-up (turn offset), it stays off.
+
+---
+
+## 10. Measured results
+
+| Item | Value |
+|---|---|
+| Control loop | 200 Hz, 0 overruns in 40 000 cycles |
+| Enable | < 0.1 deg movement |
+| Hold accuracy | <= 1 deg (2.5 deg while moving) |
+| Pick/place accuracy (auto, settle on) | <= 1.0 deg on all joints (before settle: 19 mm short at pick) |
+| Mission | 3 cycles in 201 s at 25 % speed, 6 pushes all followed and resumed, 0 false stops |
+| Push needed to follow (guide) | ~0.85-1.2 Nm at 10 deg/s |
+| Gravity model residual | <= 0.77 / 0.95 / 0.17 Nm (shoulder/elbow/wrist), rest = stiction |
+| Elbow temperature | +16 C over 3 cycles (29 -> 45 C); ~5 cycles before the 65 C limit |
+
+Logs: `logs/<stage>_<backend>_<time>.npy` (columns: t, state, mode, q[6], q_des[6], qd[6], tau_meas[6],
+tau_ext[6], g[6], status[6], temp[6]).
+
+---
+
+## 11. Problems we hit and fixes
+
+| Problem | Cause | Fix |
+|---|---|---|
+| Original code: torque limit did nothing | the motor computes the PD itself; clipping a Python torque has no effect | limit the position error instead (`torque_safe_q`) |
+| Original code: E-stop / end / Ctrl-C dropped the arm | motors disabled in the air | park first, FLOAT on faults |
+| `end_link` frame missing | RS URDF uses `gripper_end` | config fixed |
+| Read-only probe got no answer | `motorbridge.request_feedback()` sends nothing for RobStride | read position param `0x7019`, ping for presence |
+| Hold with gravity off tripped E-stop | stops carry the arm and read as "external torque" | E-stop off when `--gravity < 1` |
+| Arm drifted / heavy in stretched poses | URDF masses wrong (forearm x1.5) | identified 3-parameter gravity model |
+| Guide hit a "wall" at 69 deg | admittance offset limit `x_max` | guide moves the offset into the reference every cycle |
+| Mission stopped itself 68 times | PD fighting gearbox stiction looks like a push (1.4-1.7 Nm) | separate, larger mission deadbands |
+| Elbow reached 66 C | forearm is heavy, 7 Nm continuous | over-temp parks + disables; refuse hot start; keep motors off between runs |
+| Pick 19 mm short | stiction + finite kp | settle phase with slow integral |
+| Pushed arm continued from where it was left | (design) | now returns to the path point, then resumes |
+| `can0` down after reboot | not persistent | `sudo ip link set can0 up type can bitrate 1000000` |
+| Webcam busy | `rebot-teleop` container holds `/dev/video0` | stop it while recording |
+
+---
+
+## 12. Where you can use this
+
+The same structure (impedance inside the drive, admittance outside, sensorless contact estimation, return-to-path)
+is what commercial cobots do. Uses:
+
+- **Shared workcells / assembly**: the robot works next to a person; if they bump or push it, it yields instead of hurting them, and then continues.
+- **Teaching by demonstration**: move the arm by hand to teach poses (no teach pendant), as done here for the 6 waypoints.
+- **Hand-guided positioning**: an operator moves a heavy tool or part while the arm carries its weight (gravity compensation).
+- **Education and labs**: shows impedance vs admittance control, momentum observers and system identification on cheap hardware.
+- **Data collection for robot learning**: kinesthetic teaching (guide mode) to record demonstrations for imitation learning (ACT, SmolVLA, ...).
+- **Assistive / service robots**: robots that must be safe to touch (feeding, handing over objects).
+- **Contact tasks**: polishing, inserting, wiping, where the arm must be compliant against a surface (with a tuned K and force target).
+- **Collision detection** on any arm with current-sensing motors, no F/T sensor needed.
+
+---
+
+## 13. Limitations and next steps
+
+- Not a certified safety system: no safety-rated stop, no ISO 10218 / ISO/TS 15066 validation. Use with a hand on the power switch.
+- Torque from motor current: ~0.5-1 Nm stiction makes very light touches invisible; a joint torque or wrist F/T sensor would help.
+- Elbow heating limits continuous running (~5 cycles at 25 % speed). A lighter tool, shorter holds or a counter-spring would help.
+- Joint-space paths between taught poses (no Cartesian straight lines, no obstacle avoidance).
+- Human detection (`perception.py`, RealSense + YOLO speed and separation monitoring) is written but not used: no depth camera on dexstro yet.
+- Gripper force is set by a fixed torque limit, no grasp detection yet.
+
+---
+
+## 14. File map
+
+| File | Content |
+|---|---|
+| `main.py` | control loop, stages, supervisor glue, keys, park/float, logging, recording hook |
+| `hardware.py` | `MotorBridgeArm` (RobStride over motorbridge, sign/offset, enable sequence, gripper, health), `SimArm` |
+| `dynamics.py` | Pinocchio model + identified gravity corrections, FK, IK |
+| `observer.py` | momentum observer (external torque) |
+| `admittance.py` | admittance filter, deadband, anti-windup |
+| `safety.py` | limits, torque-safe command, E-stop, tracking check, speed scaling |
+| `task.py` | min-jerk trajectory, pick-and-place sequence with settle, supervisor states |
+| `perception.py` | optional RealSense + YOLO human/object detection (off) |
+| `recorder.py` | webcam recording with status overlay |
+| `config.yaml` | all parameters |
+| `taught_poses.yaml` | the 6 taught poses |
+| `STEPS.md` | the original step-by-step bring-up notes |
+| `original/` | the code as received (before the fixes) |
+| `tools/can_sniff.py` | raw CAN frame dump for debugging |
+| `logs/` | run logs (`.npy`) |
+| `media/` | recordings |
