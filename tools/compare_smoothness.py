@@ -14,6 +14,19 @@ def stats(f):
     r["pushes"] = len(e); r["onset_acc"] = np.mean([d(np.abs(ac[k:k + 25, :4]).max()) for k in e]) if len(e) else np.nan
     comp = m == 3
     r["follow_speed_std"] = np.std(d(vm[comp, 1:3])) if comp.any() else np.nan
+    def episodes(mask, tmin=0.3):
+        n, k = 0, 0
+        while k < len(mask):
+            if mask[k]:
+                k0 = k
+                while k < len(mask) and mask[k]: k += 1
+                n += (t[min(k, len(t) - 1)] - t[k0]) > tmin
+            k += 1
+        return n
+    still_m = np.abs(d(vm[:, :4])).max(1) < 0.5; still_c = np.abs(d(vc[:, :4])).max(1) < 0.3
+    mins = run.sum() * np.median(np.diff(t)) / 60
+    r["arm_standstills_per_min"] = episodes(still_m & run) / mins
+    r["commanded_stops_per_min"] = episodes(still_c & run) / mins
     r["temp_max_elbow"] = T[:, 2].max(); r["duration"] = t[-1]
     return r
 a, b = stats(sys.argv[1]), stats(sys.argv[2])

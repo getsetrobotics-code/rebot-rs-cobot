@@ -331,3 +331,32 @@ Video of the run after the changes: [`media/mission_smooth_h264.mp4`](media/miss
 friction (~1.5 Nm) is far above sliding friction, which feedforward alone cannot cover. Next options: run faster
 (stick-slip falls with speed), a small torque dither while moving, more elbow stiffness, or a velocity-based
 friction observer.
+
+### Round 2: continuous paths + dither (2026-12-10)
+
+"Each move stops and starts": the mission was 9 separate moves, each starting and ending at zero speed, plus a
+settle wait at every pose. Now:
+
+- **Continuous paths** (`task.ViaTrajectory`): quintic segments through the poses with position, velocity and
+  acceleration continuous. The mission is 3 paths (home -> pick, pick -> place, place -> home); it only stops where
+  the gripper works. Intermediate poses are passed (`above_pick` at 33-42 mm/s; `above_place` slows to ~7 mm/s
+  because one joint reverses there). `path.blend` (0..1) sets how much corners are rounded.
+- **Dither**: 25 Hz torque (0.05-0.4 Nm per joint) only while a joint is commanded to move, to keep the gearboxes
+  from sticking. Off when holding still.
+- Elbow kp 40 -> 50, grip wait 2 -> 1.5 s.
+
+| Real arm | Original | Friction feedforward | Continuous + dither |
+|---|---|---|---|
+| Stops per mission cycle | 7 poses + 3 grips | 7 + 3 | **3** (pick, place, home) |
+| Elbow stalled while commanded to move | 25 % | 15 % | **12 %** |
+| Base stalled | 21 % | 13 % | 13 % |
+| Shoulder stalled | 6 % | 6 % | 3 % |
+| Wrist pitch stalled | 19 % | 17 % | 13 % |
+| Elbow mean tracking error | 2.2 deg | 1.2 deg | 0.9 deg |
+| Jolt at push detection | 252 deg/s^2 | 183 | 155 |
+
+![continuous stick-slip](media/analysis_continuous_stickslip.png)
+
+_The elbow tracks smoothly when it moves fast (right, 30 deg/s); the remaining pulses happen only when it creeps
+at ~4 deg/s (its share of a long move where other joints do most of the travel). Video:
+[`media/mission_continuous_h264.mp4`](media/mission_continuous_h264.mp4)._
