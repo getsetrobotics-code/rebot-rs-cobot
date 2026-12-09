@@ -68,8 +68,8 @@ admittance:
     inertia: 0.08              # kg m^2, virtual rotational inertia
     rot_damping: 0.3           # Nm/(rad/s)
     reg_damping: 0.1           # small joint damping added (singularities)
-    ramp_s: 0.4                # push gain ramps in after a touch (S-curve, no jolt)
-    acc_max: 2.5               # rad/s^2 joint acceleration limit while following (~143 deg/s^2)
+    ramp_s: 0.6                # push gain ramps in after a touch (S-curve, no jolt)
+    acc_max: 1.8               # rad/s^2 joint acceleration limit while following (~103 deg/s^2); was 2.5
 
 observer:                      # momentum observer for external torque (no F/T sensor needed)
   gain: 40.0

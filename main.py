@@ -185,7 +185,7 @@ def main():
     q_ref, qd_ref = q.copy(), np.zeros(n); q_des = q.copy(); tau_cmd = grav(q); qd_des_prev = np.zeros(n)
     park_target = q0 if args.park_to == "start" else np.array(cfg["waypoints"]["rest"], float)
     state = "RUN"; started = args.stage != "auto"; park = None; home_traj = None; guide_quiet = 0.0; nudge = None; quit_now = False; q_float = None; guide_follow = False; blend_t = 0.0
-    cycle = 1; path_pt = None; ret_traj = None; decel_ok = False; decel_t = 0.0; integ = np.zeros(n); settle_t = 0.0
+    cycle = 1; path_pt = None; ret_traj = None; decel_src = None; decel_ret = None; decel_t = 0.0; EASE_S = 0.5; integ = np.zeros(n); settle_t = 0.0
     mode, prev = (Mode.AUTO if args.stage == "auto" else Mode.HOLD), Mode.HOLD
     log = []; t0 = time.time(); k = 0; overruns = 0; t_next = time.perf_counter()
     estop_on = args.gravity >= 1.0
@@ -317,7 +317,9 @@ def main():
                 if mode != Mode.RETURN_HOME: home_traj = None     # never reuse a stale home trajectory
                 if started and mode == Mode.COMPLIANT and prev != Mode.COMPLIANT:
                     # touched: follow the hand with the light guide feel; remember where we left the path
-                    decel_ok = path_pt is None and ret_traj is None; decel_t = 0.0   # touched while on the path: ease out
+                    # touched: ease out whatever was moving (mission path OR return), never freeze at speed
+                    decel_src = "path" if (path_pt is None and ret_traj is None) else ("return" if ret_traj is not None else None)
+                    decel_ret = ret_traj; decel_t = 0.0
                     if path_pt is None: path_pt = q_ref.copy()
                     ret_traj = None; print("touched -> following you")
                     if cart is not None: cart.reset()
@@ -356,10 +358,15 @@ def main():
                                     print(f"at {task.settle_name()}: err {np.round(np.degrees(err[:4]), 1)} deg"
                                           + ("" if np.max(np.abs(err)) < task.settle_tol() else " (settle timeout)"))
                                     task.advance(); integ[:] = 0; settle_t = 0.0
-                elif mode == Mode.COMPLIANT and decel_ok and decel_t < 0.3 and task.traj is not None and task.settle is None:
-                    # ease the mission path to a stop over 0.3 s (no abrupt freeze at speed), then follow the hand
-                    out = task.step(q_ref, dt, scale * (1.0 - decel_t / 0.3)); decel_t += dt
-                    if out is not None: q_ref, qd_ref = out; path_pt = q_ref.copy()
+                elif mode == Mode.COMPLIANT and decel_src is not None and decel_t < EASE_S:
+                    # ease the motion to a stop with an S-curve (no abrupt freeze at speed), the hand-follow ramps in
+                    u = decel_t / EASE_S; sc = scale * (1.0 - u * u * (3 - 2 * u)); decel_t += dt
+                    if decel_src == "path" and task.traj is not None and task.settle is None:
+                        out = task.step(q_ref, dt, sc)
+                        if out is not None: q_ref, qd_ref = out; path_pt = q_ref.copy()
+                    elif decel_src == "return" and decel_ret is not None:
+                        q_ref, qd_ref = decel_ret.step(dt, sc)            # path_pt stays the original path point
+                    else: qd_ref = np.zeros(n)
                 elif mode in (Mode.HOLD, Mode.COMPLIANT):
                     qd_ref = np.zeros(n)
                 elif mode == Mode.RETURN_HOME:                    # moves only once the human is out of the stop zone
@@ -401,7 +408,7 @@ def main():
 
             # ---------- sim helpers / print / log ----------
             if args.demo_touch and not real:
-                arm.inject_torque([0, 3.0 if 4 < tt < 6 else 0, 0, 0, 0, 0])
+                arm.inject_torque([0, 3.0 if (4 < tt < 6 or 9.0 < tt < 10.5) else 0, 0, 0, 0, 0])   # 2nd push lands during the return
             if k % int(cfg["rate_hz"] / 2) == 0:
                 line = (f"t={tt:5.1f}s {state:5s} mode={mode.name:11s} |tau_ext|={np.round(np.abs(tau_ext), 2)} "
                         f"x={np.round(adm.x[:3], 2)}")

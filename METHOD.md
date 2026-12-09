@@ -169,8 +169,8 @@ flowchart LR
   touch is absorbed without overshoot (the first version had 0.35, i.e. ~30 % overshoot).
 - **Following a hand** uses Jacobian-shaped mass and damping (section 10): the push is cleaned per joint, then
   `M(q) = J^T Mc J`, `D(q) = J^T Dc J` with a 5 kg virtual hand mass and 20 N/(m/s) hand damping, so the hand moves
-  in the direction you push with the same feel in every direction. A touch ramps in with an S-curve and a
-  2.5 rad/s^2 acceleration limit. Speed is capped at 0.6 rad/s while following a hand.
+  in the direction you push with the same feel in every direction. A touch ramps in over 0.6 s (S-curve) with a
+  1.8 rad/s^2 acceleration limit. Speed is capped at 0.6 rad/s while following a hand.
 - **Impedance vs admittance**: impedance = *motion -> force* (the motor spring); admittance = *force -> motion*
   (this loop). Stacking them gives a stiff, accurate arm that still yields to a person.
 
@@ -202,7 +202,7 @@ What each state does:
 | State | Command to the motors |
 |---|---|
 | `AUTO` | follow a **continuous path** through the taught poses (quintic, smooth trapezoid speed profile); it only stops at pick, place and home (`K = K_auto`) |
-| `COMPLIANT` | the path eases to a stop over 0.3 s, then the arm follows the hand (shaped admittance, `K = 0`, **light guide deadband**) |
+| `COMPLIANT` | the path (or a return) eases to a stop over 0.5 s (S-curve), then the arm follows the hand (shaped admittance, `K = 0`, **light guide deadband**) |
 | `RETURN` | smooth move from where the hand left it back to the **exact point where it left the path**, then the same path continues |
 | `SETTLE` | at pick / place / home only: slow integral on the angle error removes the stiction offset (now within 0.4 deg) |
 | `FLOAT` | no spring (`kp = 0`), gravity compensation + damping only; latched until `r` |
@@ -282,9 +282,10 @@ measured with spectra, step responses, A/B tests and calibration sweeps before e
 | Motor stiffness kp / damping kd | 120/150/150/50/30/20 Nm/rad, 5.9/10/11/2.4/1.0/0.5 (damping ratio ~0.9) |
 | Feedforward | gravity (identified) + friction 0.6/0.2/0.3/0.1/0.06/0.14 Nm + cogging cancel (gain 1.0) |
 | Mission admittance damping D_auto | 7/7/5.1/2.2/1.6/1.25 (damping ratio ~0.9 with K_auto) |
-| Following a hand | shaped: 5 kg hand mass, 20 N/(m/s), accel limit 2.5 rad/s^2 |
+| Following a hand | shaped: 5 kg hand mass, 20 N/(m/s), 0.6 s ramp-in, accel limit 1.8 rad/s^2 |
 | Push to start following | ~2.3 Nm base/shoulder, ~2.6 Nm elbow (about 9 N on the forearm) in the mission; ~1.3 Nm when hand-guiding |
 | Release time | 1.5 s |
+| Touch response | motion eases out in 0.5 s; jolt mean 133 / max 170 deg/s^2 |
 | Collision (E-stop) | 8/8/6/3/2/1.5 Nm |
 | Mission speed | `--speed 0.5`: joints up to ~23 deg/s, one cycle ~37 s |
 | Waypoint accuracy | <= 0.4 deg at pick / place / home |
@@ -520,9 +521,13 @@ Videos: [`media/final_mission_h264.mp4`](media/final_mission_h264.mp4) (100 s) a
 
 **Still open / limits**
 
-- **Jolt when a push is detected**: 157-271 deg/s^2 (mean 203) in the final run. The 0.3 s ease-out works when the
-  touch comes during a normal move (~90 deg/s^2 in simulation); higher values come from touches during a return or at
-  speed. A longer ease-out or a lower follow acceleration limit would soften it further.
+- **Jolt when a push is detected: fixed (2026-12-10).** In the final run touches during a *return* froze the return
+  motion instantly (243-313 deg/s^2) and the ease-out on the path overlapped with the hand-follow start. Now every
+  motion (path or return) eases out with a 0.5 s S-curve, and the follow ramps in over 0.6 s with a 1.8 rad/s^2 limit.
+  Real arm, 16 pushes (many during returns): mean **242 -> 133 deg/s^2**, worst **313 -> 170**, peaks 0.2-0.5 s after the
+  touch instead of at the touch. The remaining ~170 deg/s^2 happen when the shoulder is moving at ~23 deg/s; a longer
+  ease-out would lower them but lets the arm keep moving further after a touch (0.5 s ~ 6 deg, 0.8 s ~ 9 deg), so the
+  stopping distance was kept short on purpose.
 - **Elbow heat**: it carries ~7 Nm all the time (the forearm is 1.5x heavier than the URDF); 53 C after back-to-back
   tests. Keep the motors off between sessions; the controller parks at 65 C and refuses to start above 50 C.
 - **Cogging table is per motor**: recalibrate (`w` sweeps + `tools/cogging_fit.py`) after replacing or re-zeroing a motor.
