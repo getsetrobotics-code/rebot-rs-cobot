@@ -7,6 +7,10 @@ In one sentence: **each motor is a spring-damper (impedance) that carries the ar
 estimated from the motor currents (momentum observer); the push is turned into motion (admittance); and a
 supervisor decides when to follow the human and when to return to the mission.**
 
+Status (2026-12-10): working smoothly on the real arm. Final results, video and remaining limits:
+[section 11](#11-final-results-2026-12-10). The jerkiness investigation (stick-slip, damping, motor cogging) is in
+[section 10](#10-smoothness-why-the-motion-was-jerky-and-what-was-changed-2026-12-10).
+
 ---
 
 ## 1. The whole system
@@ -22,10 +26,10 @@ flowchart TB
         SUP -->|"q_ref"| SUM(("+"))
         ADM -->|"x: offset caused by the push"| SUM
         SUM -->|"q_des = q_ref + x"| SAFE["Safety<br/>joint limits, torque limit,<br/>E-stop, temperature"]
-        GM["Gravity model<br/>URDF + identified corrections"] -->|"g(q)"| SAFE
+        GM["Feedforward<br/>gravity g(q) (identified model)<br/>+ friction + cogging cancel"] -->|"tau_ff"| SAFE
         GM --> OBS
     end
-    SAFE -->|"CAN 1 Mbit/s<br/>MIT command: q_des, qd_des, kp, kd, tau_ff = g(q)"| MOT
+    SAFE -->|"CAN 1 Mbit/s<br/>MIT command: q_des, qd_des, kp, kd, tau_ff"| MOT
     subgraph ARM["reBot B601-RS"]
         MOT["6 RobStride motors<br/>impedance loop inside, ~kHz"] --> LINKS["Arm + gripper"]
     end
@@ -61,10 +65,22 @@ flowchart LR
     S --> M["motor torque"]
 ```
 
+The feedforward `tau_ff` that we send every cycle has three parts:
+
+```
+tau_ff = g(q)                       gravity (identified model, section 3)
+       + Fc * tanh(qd_des / v_s)    sliding friction along the commanded motion (anti stick-slip)
+       - T_cog(q)                   the motors' cogging torque, cancelled (identified table, section 10 round 5)
+```
+
 - **Gravity compensation** `tau_ff = g(q)`: the motors carry the arm's weight, so the spring (`kp`) does not have
   to "sag" to hold it. Without it the elbow sagged 12 deg below its target; with it the error is about 1 deg or less.
-- The joint is a **spring** (stiffness `kp`, e.g. 40 Nm/rad at the shoulder) and a **damper** (`kd`):
-  if you push it, it gives a little and springs back. That is *impedance*: force as a function of motion.
+- The joint is a **spring** (stiffness `kp`) and a **damper** (`kd`): if you push it, it gives a little and springs
+  back. That is *impedance*: force as a function of motion. Final gains: kp 120/150/150/50/30/20 Nm/rad (base,
+  shoulder, elbow, wrist pitch, wrist yaw, wrist roll), kd 5.9/10/11/2.4/1.0/0.5 for a damping ratio of about 0.9.
+- **Why stiff**: the first version used kp 40/40/30/15 (3x below Seeed's defaults). A soft spring lets gearbox
+  stiction hold the joint 1-2 deg away from its target, which shows up as creeping and stick-slip. The softness you
+  feel when you push the arm comes from the admittance loop (section 5), so the motor loop itself should be stiff.
 - **Torque limit**: because the motor computes this itself, limiting a Python torque does nothing. We limit the
   **commanded angle** instead, so `|kp * (q_des - q) + g| <= tau_max` for every joint.
 
@@ -149,9 +165,12 @@ flowchart LR
 | Mission, light touch | `K_auto` (25/25/20/10/8/6) | gives a little, springs back to the path |
 | Mission, real touch / hand-guiding | `0` | floats with the hand; it stays where you leave it |
 
-- `D` sets how heavy it feels: 3/3/2.2 (base/shoulder/elbow). We lowered it from 4/4/3 after the first
-  test felt heavy when pushing down.
-- `M` makes the motion smooth. Speed is capped at 0.6 rad/s while following a hand.
+- During the mission (`K_auto`) the damping `D_auto` 7/7/5.1/2.2/1.6/1.25 gives a damping ratio of ~0.9: a light
+  touch is absorbed without overshoot (the first version had 0.35, i.e. ~30 % overshoot).
+- **Following a hand** uses Jacobian-shaped mass and damping (section 10): the push is cleaned per joint, then
+  `M(q) = J^T Mc J`, `D(q) = J^T Dc J` with a 5 kg virtual hand mass and 20 N/(m/s) hand damping, so the hand moves
+  in the direction you push with the same feel in every direction. A touch ramps in with an S-curve and a
+  2.5 rad/s^2 acceleration limit. Speed is capped at 0.6 rad/s while following a hand.
 - **Impedance vs admittance**: impedance = *motion -> force* (the motor spring); admittance = *force -> motion*
   (this loop). Stacking them gives a stiff, accurate arm that still yields to a person.
 
@@ -182,10 +201,10 @@ What each state does:
 
 | State | Command to the motors |
 |---|---|
-| `AUTO` | follow the min-jerk trajectory between waypoints (`K = K_auto`) |
-| `COMPLIANT` | path frozen, admittance with `K = 0` and the **light guide deadband**: moves with the hand |
-| `RETURN` | min-jerk move from where the hand left it back to the **exact point where it left the path** |
-| `SETTLE` | hold the waypoint, slow integral on the angle error removes the stiction offset (19 mm -> < 1 deg) |
+| `AUTO` | follow a **continuous path** through the taught poses (quintic, smooth trapezoid speed profile); it only stops at pick, place and home (`K = K_auto`) |
+| `COMPLIANT` | the path eases to a stop over 0.3 s, then the arm follows the hand (shaped admittance, `K = 0`, **light guide deadband**) |
+| `RETURN` | smooth move from where the hand left it back to the **exact point where it left the path**, then the same path continues |
+| `SETTLE` | at pick / place / home only: slow integral on the angle error removes the stiction offset (now within 0.4 deg) |
 | `FLOAT` | no spring (`kp = 0`), gravity compensation + damping only; latched until `r` |
 | `PARK` | slow move back to the start pose, then motors off (never off in the air) |
 
@@ -243,11 +262,14 @@ flowchart LR
     ID --> S3["3 Hand-guide<br/>tune D and thresholds,<br/>teach 6 poses"]
     S3 --> S4["4 Mission 25 %<br/>stiction deadband, settle,<br/>return to path, gripper"]
     S4 --> REC["Recorded run<br/>2 missions, 6 pushes"]
+    REC --> SM["Smoothness rounds 1-5<br/>friction, paths, damping,<br/>stiff loop, cogging cancel"]
+    SM --> FIN["Final recorded run<br/>2 missions, 12 pushes"]
 ```
 
 Each step was checked with logged data before the next one moved the arm more. Every problem was fixed from the
 data: wrong URDF masses (identification), false touches from stiction (separate mission deadband), elbow
-heating (temperature park, start check), stopping short at pick (settle integral).
+heating (temperature park, start check), stopping short at pick (settle integral), jerky motion (section 10:
+measured with spectra, step responses, A/B tests and calibration sweeps before each change).
 
 ---
 
@@ -255,14 +277,18 @@ heating (temperature park, start check), stopping short at pick (settle integral
 
 | Quantity | Value |
 |---|---|
-| Control loop | 200 Hz, 0 overruns |
+| Control loop | 200 Hz (5.0 +- 0.2 ms), 0 late cycles in the final run |
 | Observer gain | 40 1/s (25 ms) |
-| Joint stiffness kp | 40/40/30/15/10/8 Nm/rad |
-| Admittance damping D | 3/3/2.2/0.8/0.6/0.5 |
+| Motor stiffness kp / damping kd | 120/150/150/50/30/20 Nm/rad, 5.9/10/11/2.4/1.0/0.5 (damping ratio ~0.9) |
+| Feedforward | gravity (identified) + friction 0.6/0.2/0.3/0.1/0.06/0.14 Nm + cogging cancel (gain 1.0) |
+| Mission admittance damping D_auto | 7/7/5.1/2.2/1.6/1.25 (damping ratio ~0.9 with K_auto) |
+| Following a hand | shaped: 5 kg hand mass, 20 N/(m/s), accel limit 2.5 rad/s^2 |
 | Push to start following | ~2.3 Nm base/shoulder, ~2.6 Nm elbow (about 9 N on the forearm) in the mission; ~1.3 Nm when hand-guiding |
 | Release time | 1.5 s |
 | Collision (E-stop) | 8/8/6/3/2/1.5 Nm |
-| Waypoint accuracy | <= 1 deg at pick/place |
+| Mission speed | `--speed 0.5`: joints up to ~23 deg/s, one cycle ~37 s |
+| Waypoint accuracy | <= 0.4 deg at pick / place / home |
+| Position ripple while moving | 0.04-0.08 deg RMS (was ~0.2) |
 | Gravity model residual | <= 0.8 Nm (stiction) |
 
 The same architecture (impedance in the drive, admittance outside, sensorless contact estimation) is what
@@ -448,3 +474,57 @@ within 0.4 deg on every joint):
 | Soft motor loop (kp 3x below Seeed defaults) + weak damping | kp 120/150/150/50, kd for damping ratio 0.9 | lag 3x smaller, stalls ~0 |
 | **Motor cogging torque** (2.86 deg period, ~1 Nm) | cogging compensation from a calibration sweep | ripple -70 % |
 | Jolt when touched | S-ramp, accel limit, 0.3 s ease-out | 252 -> ~90-170 deg/s^2 |
+
+---
+
+## 11. Final results (2026-12-10)
+
+Final recorded run: 2 pick-and-place missions at `--speed 0.5`, a hand pushed the arm 11 times during the moves
+(it was following a hand 29 % of the time), log `logs/auto_motorbridge_20261210_011502.npy`.
+
+![final smooth mission](media/final_highlight.gif)
+
+| Joint | stalled while commanded to move | position ripple RMS | mean tracking lag | max temperature |
+|---|---|---|---|---|
+| base | 0.0 % | 0.053 deg | 0.08 deg | 34 C |
+| shoulder | 0.1 % | 0.043 deg | 0.20 deg | 39 C |
+| elbow | 0.1 % | 0.043 deg | 0.27 deg | 53 C |
+| wrist pitch | 0.3 % | 0.082 deg | 0.20 deg | 41 C |
+
+- Stops per mission cycle: 3 (pick, place, home); all three reached within 0.4 deg on every joint.
+- Every push: followed, released, returned to the exact point where it left the path, resumed (12 events in the log
+  output; 11 detected as separate touch onsets).
+- No faults, no E-stop, no settle timeouts, 0 late control cycles.
+
+**Overall before -> after** (same arm, same taught poses):
+
+| | first version (2026-12-09) | final |
+|---|---|---|
+| stops per cycle | ~10 (every pose + settle) | 3 |
+| joints stuck while they should move | up to 25 % (elbow) | <= 0.3 % |
+| position ripple while moving | ~0.2 deg RMS (stick-slip + cogging) | 0.04-0.08 deg RMS |
+| tracking lag | 0.3-0.9 deg | 0.08-0.27 deg |
+| accuracy at pick / place | 19 mm short at pick, then <= 1 deg | <= 0.4 deg |
+| mission time per cycle | ~115 s at 25 % speed | ~37 s at 50 % speed |
+| push direction vs hand motion | 30-51 deg off | 9-14 deg off (shaped following) |
+
+| | |
+|---|---|
+| ![pick](media/final_01_pick_grip.jpg) | ![push](media/final_02_hand_push_following.jpg) |
+| At `pick`: gripper CLOSE | A hand pushes: following |
+| ![return](media/final_03_returning_to_path.jpg) | ![place](media/final_04_place_release.jpg) |
+| Released: returning to the path | At `place`: gripper OPEN |
+
+Videos: [`media/final_mission_h264.mp4`](media/final_mission_h264.mp4) (100 s) and
+[`media/final_highlight_2x.mp4`](media/final_highlight_2x.mp4) (18 s).
+
+**Still open / limits**
+
+- **Jolt when a push is detected**: 157-271 deg/s^2 (mean 203) in the final run. The 0.3 s ease-out works when the
+  touch comes during a normal move (~90 deg/s^2 in simulation); higher values come from touches during a return or at
+  speed. A longer ease-out or a lower follow acceleration limit would soften it further.
+- **Elbow heat**: it carries ~7 Nm all the time (the forearm is 1.5x heavier than the URDF); 53 C after back-to-back
+  tests. Keep the motors off between sessions; the controller parks at 65 C and refuses to start above 50 C.
+- **Cogging table is per motor**: recalibrate (`w` sweeps + `tools/cogging_fit.py`) after replacing or re-zeroing a motor.
+- **Wrist pitch** has the largest remaining ripple (0.08 deg); its cogging fit is the weakest (R^2 0.87).
+- Not a certified safety system (see README section 13).
