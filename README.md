@@ -22,7 +22,58 @@ resumes; gripper picks and places the cube; no faults. Numbers: [section 10](#10
 
 ---
 
+## Summary: what we used, and how the wobble, creeping and jerks were fixed
+
+### What we used
+
+**Hardware**: Seeed reBot Arm **B601-RS** (RobStride **RS06** on base / shoulder / elbow, **RS00** on the wrist and
+gripper), a CANable flashed as **PCAN-USB** (`can0`, 1 Mbit/s), the **dexstro** computer (NVIDIA GB10), and a Logitech
+**Brio 100** webcam for the videos (read through the shared `nwaves-cams` stream).
+
+**Software**: Python, one **200 Hz** control loop; Seeed's **motorbridge** driver (motor MIT mode); **Pinocchio** with
+the B601-RS URDF for the dynamics; numpy, OpenCV; our own analysis and calibration tools (`tools/`).
+
+**Control method**
+1. **Impedance inside each motor**: every motor is a spring + damper and carries the arm's weight (gravity feedforward).
+2. **Gravity model identified on this arm**: the forearm is 1.5x heavier than the URDF.
+3. **Momentum observer**: estimates your push from the motor currents, no force sensor.
+4. **Admittance**: turns that push into motion; following is shaped by the Jacobian so the hand moves the way you push.
+5. **Supervisor**: mission, follow, return, resume, E-stop, park, temperature limits.
+
+### How each problem was fixed
+
+Every fix was found by **measuring on the real arm first**: logs, frequency spectra, step tests, A/B runs and
+calibration sweeps.
+
+| Problem | Cause (measured) | Fix | Result |
+|---|---|---|---|
+| **Creeping / stick-slip** (stop-go-stop) | joints asked to move very slowly (1-6 deg/s) where gearbox friction grips; motor spring 3x softer than Seeed's defaults, so a joint sticks, builds force, then jumps | faster smooth speed profile at `--speed 0.5`; friction feedforward along the motion; stiff motor gains (kp 120/150/150/50) with matching damping | joints stuck up to 25 % of the time -> ~0 % |
+| **Stopping at every pose** | the mission was 9 separate moves, each starting and ending at zero speed | 3 continuous smooth paths, stopping only at pick, place and home | ~10 stops per cycle -> 3; cycle 115 s -> 37 s |
+| **Wobble, 2-4 Hz rhythm** | motor loop badly under-damped (damping ratio 0.34) | kd set for a damping ratio of ~0.9 | the rhythmic ringing removed |
+| **Wobble that no setting changed** | the shudder repeats every **2.86 deg of joint angle**, the same in both directions: the motors' **cogging** (magnets pulling the rotor to detent points, ~1 Nm) | measured each motor's cogging with slow sweeps (`cogging.yaml`); the controller cancels it every cycle | ripple ~0.2 deg -> 0.03-0.07 deg |
+| **Jerk when touched** | the motion froze instantly | the motion slows down smoothly over 0.5 s (S-curve); following starts gently (0.6 s ramp, acceleration limit) | push jolt mean 242 -> 153 deg/s^2 |
+| **Jerk when released** | the arm stopped dead while still moving | its last velocity fades out into the return | release jolt max 219 -> 88 deg/s^2 |
+| **Jerk when resuming** | the path restarted at full speed | the path eases back in over 0.6 s | mission accelerations up to 533 -> <= 63 deg/s^2 |
+| **Sharp corners at pass-through poses** | path timing only limited speed | path timing limits speed **and** acceleration | (included in the line above) |
+| **Pushing felt wrong** | too heavy; the hand went off in a different direction; the arm went soft by itself during the mission (friction looked like a push) | lower damping; Jacobian-shaped following; separate, higher push threshold in the mission than in hand-guiding | light, follows the push direction, no false stops |
+
+### Final result (real arm)
+
+| | |
+|---|---|
+| Cycle time | 37 s at 50 % speed, 3 stops per cycle |
+| Accuracy at pick / place / home | <= 0.3-0.4 deg |
+| Ripple while moving | 0.03-0.07 deg |
+| Joints sticking | ~0 % |
+| Mission accelerations | <= 63 deg/s^2 |
+| Pushes | every push followed, returned and resumed |
+
+Full method with diagrams and every before/after measurement: [METHOD.md](METHOD.md).
+
+---
+
 ## Contents
+0. [Summary: what we used and how the wobble, creeping and jerks were fixed](#summary-what-we-used-and-how-the-wobble-creeping-and-jerks-were-fixed)
 1. [What it does (demo)](#1-what-it-does)
 2. [Hardware and software used](#2-hardware-and-software-used)
 3. [How it works: the method](#3-how-it-works-the-method)
