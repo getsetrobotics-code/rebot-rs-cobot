@@ -43,7 +43,9 @@ and resumed, pick/place reached within 1 deg, gripper opening/closing, no faults
 | `guide` | **Hand-guiding**: push the arm and it follows, let go and it stays. Teach poses with `s <name>`. |
 | `auto`  | **Mission**: open gripper, go above the object, down, close gripper, up, over, down, open, up, home. Push it any time: it follows you, then returns to its path and continues. |
 
-Demo media: see [section 7](#7-recording-a-video) (`media/`).
+![highlight](media/highlight.gif)
+
+More pictures and videos: [section 7](#7-recording-a-video).
 
 ---
 
@@ -251,10 +253,28 @@ Note: on dexstro the `rebot-teleop` Docker container (teleop web app, port 8800)
 While it runs, the webcam is busy and nothing can be recorded. Stop it for the recording
 (`docker stop rebot-teleop`, `docker start rebot-teleop` afterwards).
 
-**Media**
+**Media** (recorded 2026-12-09, 2 missions at 25 % speed, 6 pushes, cube picked and placed in the box)
 
-<!-- MEDIA: filled in after the recorded run -->
-_No recording yet: the webcam was held by `rebot-teleop` on 2026-12-09._
+![highlight: push, follow, return, grasp](media/highlight.gif)
+
+_Highlight (2.5x speed): the arm is pushed away twice, follows the hand, returns to its path, then picks the cube._
+
+| | |
+|---|---|
+| ![start](media/01_start_folded.jpg) | ![pushed while carrying](media/02_touched_following.jpg) |
+| 1. Start: folded on its rest, mission waiting for `g` | 2. Pushed up while carrying the cube: `COMPLIANT`, follows the hand |
+| ![place](media/03_place_gripper_open.jpg) | ![hand push](media/04_hand_push_compliant.jpg) |
+| 3. At `place`: settled within 1 deg, gripper OPEN, cube in the box | 4. A hand push during the 2nd mission: "touched -> following you" |
+| ![pick](media/05_pick_cube_gripped_lifting.jpg) | |
+| 5. Cube gripped (1 Nm grip limit) and lifted to `above_pick` | |
+
+Videos:
+- [`media/mission_h264.mp4`](media/mission_h264.mp4): the whole run, 3 min 53 s, 960 px, with the status overlay
+- [`media/highlight_push_resume_grasp.mp4`](media/highlight_push_resume_grasp.mp4): 26 s highlight at 2x speed
+- `media/mission.mp4`: original 1280x720 recording (144 MB, not in git)
+
+Run facts: 233 s, 2 cycles, 6 pushes (each followed, returned 12-21 deg to the path, resumed), pick/place settled within
+1 deg, 0 control-loop overruns in 46 650 cycles, elbow 31 -> 50 C. Log: `logs/auto_motorbridge_20261209_222841.npy`.
 
 ---
 
