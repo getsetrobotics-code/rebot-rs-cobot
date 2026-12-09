@@ -127,6 +127,11 @@ def main():
     if args.stage == "auto": adm.D = D_auto.copy()
     fcomp = np.array(cfg.get("friction_comp", {}).get("coulomb", [0.0] * n), float); fvs = cfg.get("friction_comp", {}).get("v_s", 0.03)
     fric_ff = lambda v: fcomp * np.tanh(v / fvs)                       # push along the commanded motion
+    fc_cfg = cfg.get("friction_comp", {})
+    dith_a = np.array(fc_cfg.get("dither_nm", [0.0] * n), float); dith_hz = fc_cfg.get("dither_hz", 25.0)
+    dith_von = fc_cfg.get("dither_v_on", 0.02)
+    def dither(v, tnow):                                               # keeps the gearboxes from sticking while moving
+        return dith_a * np.sin(2 * np.pi * dith_hz * tnow) * np.clip(np.abs(v) / dith_von, 0.0, 1.0)
     cart = None                                            # Jacobian-shaped following (see admittance.ShapedFollow)
     if cfg["admittance"].get("shaped", {}).get("enabled") and hasattr(model, "jacobian6"):
         from admittance import ShapedFollow
@@ -352,7 +357,7 @@ def main():
                     print(f"!! tracking error {np.round(deg(q_tgt - q), 1)} deg -> FLOAT"); state = "FLOAT"; continue
                 # ---------- impedance inner loop via MIT mode ----------
                 qd_des = np.clip(qd_ref + xd, -vmax, vmax)
-                tff = g + fric_ff(qd_des)                 # gravity + friction feedforward along the commanded motion
+                tff = g + fric_ff(qd_des) + dither(qd_des, tt)   # gravity + friction feedforward + dither while moving
                 q_des = safe.torque_safe_q(q_tgt, q, tff, kp)
                 arm.send_mit(q_des, qd_des, kp, kd, tff)
                 tau_cmd = kp * (q_des - q) + kd * (qd_des - qd) + tff; qd_des_prev = qd_des
@@ -368,7 +373,7 @@ def main():
                              f"ff_sent={np.round(g, 2)} q[deg]={np.round(deg(q), 1)} q_err[deg]={np.round(deg(q_ref - q), 1)}")
                 print(line)
             if rec is not None and k % 10 == 0:
-                step = task.steps[task.i][1] if (args.stage == "auto" and not task.finished()) else ""
+                step = task.settle_name() if (args.stage == "auto" and not task.finished() and task.steps[task.i][0] != "grip") else ""
                 rec.status = (f"{args.stage.upper()}  {state}  {mode.name}" + (f"  cycle {cycle}/{args.cycles}  -> {step}" if args.stage == "auto" else ""))
             if k % 4 == 0:
                 inf = arm.info(); stc = [s if s is not None else -1 for s in inf.get("status", [-1] * n)]

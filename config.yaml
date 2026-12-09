@@ -32,7 +32,7 @@ gripper:                      # RobStride RS00, motor id 7 (calibrated by hand 2
   kd: 0.1
   tau_max: 1.0                  # Nm grip torque limit (no crushing): position error is clamped to tau_max/kp
   vel: 4.0                      # rad/s motor-side opening/closing speed (full stroke ~1.3 s)
-  wait_s: 2.0                   # task waits this long at each grip step
+  wait_s: 1.5                   # task waits this long at each grip step (full stroke takes ~1.3 s)
 
 limits:
   # URDF: j1 +-2.8, j2 0..3.14, j3 0..3.14, j4 +-1.57, j5 +-1.57, j6 +-3.14
@@ -46,8 +46,8 @@ limits:
 
 # Inner loop = joint IMPEDANCE (motor MIT mode):  tau = kp(q*-q) + kd(qd*-qd) + tau_ff,  tau_ff = g(q)
 impedance:
-  kp: [55, 40, 40, 15, 10, 8]          # base/elbow raised 40->55, 30->40: smaller stick-slip jumps (2026-12-09)
-  kd: [2.5, 2.0, 2.0, 0.8, 0.5, 0.4]
+  kp: [55, 40, 50, 15, 10, 8]          # base 40->55, elbow 30->40->50: smaller stick-slip jumps (2026-12-09/10)
+  kd: [2.5, 2.0, 2.4, 0.8, 0.5, 0.4]
   gravity_scale: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]  # 1 = use gravity_model above (step-2b scales 0.85/1.11/1.06 failed when stretched)
 
 # Outer loop = ADMITTANCE:  M x'' + D x' + K x = tau_ext   (x = compliance offset, rad)
@@ -82,6 +82,12 @@ observer:                      # momentum observer for external torque (no F/T s
 friction_comp:                 # feedforward that cancels sliding friction along the COMMANDED motion (anti stick-slip)
   coulomb: [0.6, 0.2, 0.3, 0.1, 0.06, 0.14]   # Nm, ~85 % of the identified sliding friction (no overcompensation)
   v_s: 0.03                    # rad/s, smooth sign: full compensation above ~2 deg/s
+  dither_nm: [0.35, 0.15, 0.4, 0.12, 0.05, 0.08]   # 25 Hz torque dither while a joint is commanded to move (anti stick-slip)
+  dither_hz: 25.0
+  dither_v_on: 0.02             # rad/s: full dither above ~1 deg/s commanded, none when holding still
+
+path:
+  blend: 1.0                   # 0 = stop at every pose, 1 = pass through intermediate poses (only pick/place/home stop)
 
 supervisor:
   contact_thr_nm: [0.7, 0.7, 0.7, 0.4, 0.3, 0.3]   # Nm above deadband = touch (per joint; was 1.0 for all)
