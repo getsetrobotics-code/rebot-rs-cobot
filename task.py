@@ -29,6 +29,7 @@ class PickPlace:
                       ("move", "above_place"), ("move", "place"), ("grip", 1.0),
                       ("move", "above_place"), ("move", "home")]
         self.i = 0; self.traj = None; self.wait = 0.0; self.gripper_cmd = None
+        self.settle = None             # waypoint we arrived at; main settles on it before advancing
     def finished(self): return self.i >= len(self.steps)
     def retarget_objects(self, objects, q):
         for name, xyz in objects.items():
@@ -47,13 +48,18 @@ class PickPlace:
             self.gripper_cmd = arg; self.wait += dt
             if self.wait > 1.0: self.wait = 0; self.i += 1; self.traj = None
             return q_start, np.zeros_like(q_start)
+        if self.settle is not None: return self.settle.copy(), np.zeros_like(q_start)
         if self.traj is None: self.traj = Trajectory(q_start, self.wp[arg], self.vmax)
         q, qd = self.traj.step(dt, scale)
-        if self.traj.done: self.i += 1; self.traj = None
+        if self.traj.done: self.settle = np.array(self.wp[arg], float)
         return q, qd
+    def settle_name(self): return self.steps[self.i][1]
+    def settle_tol(self):  return np.radians(1.0 if self.settle_name() in ("pick", "place") else 2.5)
+    def advance(self): self.i += 1; self.traj = None; self.settle = None
     def replan_from(self, q):
         """After a touch/pause: restart the current move from where the arm is now."""
         if not self.finished() and self.steps[self.i][0] == "move":
+            self.settle = None
             self.traj = Trajectory(q, self.wp[self.steps[self.i][1]], self.vmax)
 
 class Supervisor:

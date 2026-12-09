@@ -76,6 +76,7 @@ def main():
     ap.add_argument("--backend", choices=["sim", "motorbridge"])
     ap.add_argument("--stage", choices=["probe", "hold", "guide", "auto"], default="hold")
     ap.add_argument("--speed", type=float, default=0.25, help="auto: fraction of v_max (start slow)")
+    ap.add_argument("--cycles", type=int, default=1, help="auto: repeat the pick & place mission N times")
     ap.add_argument("--gravity", type=float, default=1.0,
                     help="gravity feed-forward scale 0..1 (0 = pure PD, to verify the gravity model safely)")
     ap.add_argument("--park-to", choices=["start", "rest"], default="start",
@@ -108,8 +109,10 @@ def main():
 
     arm = make_arm(cfg, model)
     obs = MomentumObserver(model, cfg["observer"], gravity_fn=grav); adm = Admittance(cfg, n, dt)
-    if args.stage == "auto" and "deadband_auto" in cfg["admittance"]:
-        adm.db = np.array(cfg["admittance"]["deadband_auto"], float)
+    db_guide = np.array(cfg["admittance"]["deadband"], float)
+    db_auto = np.array(cfg["admittance"].get("deadband_auto", cfg["admittance"]["deadband"]), float)
+    if args.stage == "auto": adm.db = db_auto.copy()
+    ki_settle = cfg.get("settle", {}).get("ki", 1.5); settle_max = cfg.get("settle", {}).get("timeout_s", 3.0)
     safe = Safety(cfg); sup = Supervisor(cfg); task = PickPlace(cfg, model)
     pcfg = cfg["perception"]; percep = make_perception(pcfg, cfg["backend"]); percep.start()
 
@@ -140,6 +143,7 @@ def main():
     q_ref, qd_ref = q.copy(), np.zeros(n); q_des = q.copy(); tau_cmd = grav(q)
     park_target = q0 if args.park_to == "start" else np.array(cfg["waypoints"]["rest"], float)
     state = "RUN"; started = args.stage != "auto"; park = None; home_traj = None; guide_quiet = 0.0; nudge = None; quit_now = False; q_float = None; guide_follow = False
+    cycle = 1; path_pt = None; ret_traj = None; integ = np.zeros(n); settle_t = 0.0
     mode, prev = (Mode.AUTO if args.stage == "auto" else Mode.HOLD), Mode.HOLD
     log = []; t0 = time.time(); k = 0; overruns = 0; t_next = time.perf_counter()
     estop_on = args.gravity >= 1.0
@@ -254,18 +258,40 @@ def main():
                 else:
                     mode, prev = sup.update(adm.effective(), hd, dt, safe.stop)
                 if mode != Mode.RETURN_HOME: home_traj = None     # never reuse a stale home trajectory
+                if started and mode == Mode.COMPLIANT and prev != Mode.COMPLIANT:
+                    # touched: follow the hand with the light guide feel; remember where we left the path
+                    if path_pt is None: path_pt = q_ref.copy()
+                    ret_traj = None; adm.db = db_guide.copy(); print("touched -> following you")
                 if not started: pass
                 elif mode == Mode.AUTO:
-                    if prev == Mode.COMPLIANT:                    # touch ended: continue from where it was left
-                        q_ref = safe.clip_q(q_ref + adm.x, q); adm.reset(); task.replan_from(q_ref)
-                    if pcfg.get("retarget") and p.objects and task.i == 0 and not getattr(task, "_rt", False):
-                        task._rt = task.retarget_objects(p.objects, q)
-                    out = task.step(q_ref, dt, scale)
-                    if out is None:
-                        print("task done -> parking"); state = "PARK"; park = Trajectory(q_des, park_target, vpark); park_wait = 0.0
+                    if prev == Mode.COMPLIANT:                    # released: go BACK to the path, then resume
+                        q_here = safe.clip_q(q_ref + adm.x, q); adm.reset(); adm.db = db_auto.copy()
+                        ret_traj = Trajectory(q_here, path_pt, vmax * max(args.speed, 0.1)); q_ref = q_here
+                        print(f"released -> returning to the path ({np.degrees(np.max(np.abs(path_pt - q_here))):.0f} deg away)")
+                    if ret_traj is not None:
+                        q_ref, qd_ref = ret_traj.step(dt, max(scale, 0.0))
+                        if ret_traj.done:
+                            q_ref = path_pt.copy(); ret_traj = None; path_pt = None; settle_t = 0.0; print("back on the path -> resuming")
                     else:
-                        q_ref, qd_ref = out
-                        if task.gripper_cmd is not None: arm.set_gripper(task.gripper_cmd); task.gripper_cmd = None
+                        if pcfg.get("retarget") and p.objects and task.i == 0 and not getattr(task, "_rt", False):
+                            task._rt = task.retarget_objects(p.objects, q)
+                        out = task.step(q_ref, dt, scale)
+                        if out is None and cycle < args.cycles:
+                            cycle += 1; task.i = 0; task.traj = None; task.settle = None
+                            print(f"cycle {cycle}/{args.cycles}"); out = task.step(q_ref, dt, scale)
+                        if out is None:
+                            print("task done -> parking"); state = "PARK"; park = Trajectory(q_des, park_target, vpark); park_wait = 0.0
+                        else:
+                            q_ref, qd_ref = out
+                            if task.gripper_cmd is not None: arm.set_gripper(task.gripper_cmd); task.gripper_cmd = None
+                            if task.settle is not None:           # arrived: slow integral removes the stiction offset
+                                err = task.settle - q; settle_t += dt
+                                integ = np.clip(integ + ki_settle * err * dt, -0.07, 0.07)
+                                q_ref = task.settle + integ
+                                if np.max(np.abs(err)) < task.settle_tol() or settle_t > settle_max:
+                                    print(f"at {task.settle_name()}: err {np.round(np.degrees(err[:4]), 1)} deg"
+                                          + ("" if np.max(np.abs(err)) < task.settle_tol() else " (settle timeout)"))
+                                    task.advance(); integ[:] = 0; settle_t = 0.0
                 elif mode in (Mode.HOLD, Mode.COMPLIANT):
                     qd_ref = np.zeros(n)
                 elif mode == Mode.RETURN_HOME:                    # moves only once the human is out of the stop zone

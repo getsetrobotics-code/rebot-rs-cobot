@@ -66,6 +66,10 @@ supervisor:
   estop_tau_nm: [8, 8, 6, 3, 2, 1.5]   # |tau_ext| above this -> FLOAT (gravity comp only), latched
   percept_timeout_s: 0.5       # perception enabled but no fresh frame -> treat as human in stop zone
 
+settle:                        # auto: wait at each waypoint until the arm is really there
+  ki: 1.5                      # 1/s, integral on position error (removes the stiction offset)
+  timeout_s: 3.0               # then move on anyway (printed)
+
 park:
   speed: 0.3                   # rad/s, park / return-to-start speed
 
