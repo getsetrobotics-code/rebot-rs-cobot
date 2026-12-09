@@ -185,7 +185,9 @@ def main():
     q_ref, qd_ref = q.copy(), np.zeros(n); q_des = q.copy(); tau_cmd = grav(q); qd_des_prev = np.zeros(n)
     park_target = q0 if args.park_to == "start" else np.array(cfg["waypoints"]["rest"], float)
     state = "RUN"; started = args.stage != "auto"; park = None; home_traj = None; guide_quiet = 0.0; nudge = None; quit_now = False; q_float = None; guide_follow = False; blend_t = 0.0
-    cycle = 1; path_pt = None; ret_traj = None; decel_src = None; decel_ret = None; decel_t = 0.0; EASE_S = 0.5; integ = np.zeros(n); settle_t = 0.0
+    cycle = 1; path_pt = None; ret_traj = None; decel_src = None; decel_ret = None; decel_t = 0.0; EASE_S = 0.5
+    resume_t = 1e9; RESUME_S = 0.6
+    TAIL_S = 0.15; tail_v = np.zeros(n); tail_x = np.zeros(n); tail_t = 1e9; integ = np.zeros(n); settle_t = 0.0
     mode, prev = (Mode.AUTO if args.stage == "auto" else Mode.HOLD), Mode.HOLD
     log = []; t0 = time.time(); k = 0; overruns = 0; t_next = time.perf_counter()
     estop_on = args.gravity >= 1.0
@@ -327,18 +329,24 @@ def main():
                 if not started: pass
                 elif mode == Mode.AUTO:
                     if prev == Mode.COMPLIANT:                    # released: go BACK to the path, then resume
-                        q_here = safe.clip_q(q_ref + adm.x, q); adm.reset(); adm.db = db_auto.copy(); adm.D = D_auto.copy()
+                        q_here = safe.clip_q(q_ref + adm.x, q)
+                        tail_v = np.clip(adm.xd.copy(), -vmax, vmax); tail_x = tail_v * TAIL_S; tail_t = 0.0   # coast out, no stop
+                        adm.reset(); adm.db = db_auto.copy(); adm.D = D_auto.copy()
                         if cart is not None: cart.reset()
-                        ret_traj = Trajectory(q_here, path_pt, vmax * max(args.speed, 0.1)); q_ref = q_here
+                        ret_traj = Trajectory(safe.clip_q(q_here + tail_x, q), path_pt, vmax * max(args.speed, 0.1)); q_ref = q_here
                         print(f"released -> returning to the path ({np.degrees(np.max(np.abs(path_pt - q_here))):.0f} deg away)")
                     if ret_traj is not None:
                         q_ref, qd_ref = ret_traj.step(dt, max(scale, 0.0))
+                        if tail_t < 6 * TAIL_S:                       # the hand's last velocity fades out (exponential)
+                            e = np.exp(-tail_t / TAIL_S); q_ref = q_ref - tail_x * e; qd_ref = qd_ref + tail_v * e; tail_t += dt
                         if ret_traj.done:
-                            q_ref = path_pt.copy(); ret_traj = None; path_pt = None; settle_t = 0.0; print("back on the path -> resuming")
+                            q_ref = path_pt.copy(); ret_traj = None; path_pt = None; settle_t = 0.0; resume_t = 0.0
+                            print("back on the path -> resuming")
                     else:
                         if pcfg.get("retarget") and p.objects and task.i == 0 and not getattr(task, "_rt", False):
                             task._rt = task.retarget_objects(p.objects, q)
-                        out = task.step(q_ref, dt, scale)
+                        u = min(resume_t / RESUME_S, 1.0); resume_t += dt          # ease back in after a return (no jump to path speed)
+                        out = task.step(q_ref, dt, scale * u * u * (3 - 2 * u))
                         if out is None and cycle < args.cycles:
                             cycle += 1; task.i = 0; task.traj = None; task.settle = None
                             print(f"cycle {cycle}/{args.cycles}"); out = task.step(q_ref, dt, scale)
@@ -366,6 +374,8 @@ def main():
                         if out is not None: q_ref, qd_ref = out; path_pt = q_ref.copy()
                     elif decel_src == "return" and decel_ret is not None:
                         q_ref, qd_ref = decel_ret.step(dt, sc)            # path_pt stays the original path point
+                        if tail_t < 6 * TAIL_S:
+                            e = np.exp(-tail_t / TAIL_S); q_ref = q_ref - tail_x * e; qd_ref = qd_ref + tail_v * e; tail_t += dt
                     else: qd_ref = np.zeros(n)
                 elif mode in (Mode.HOLD, Mode.COMPLIANT):
                     qd_ref = np.zeros(n)

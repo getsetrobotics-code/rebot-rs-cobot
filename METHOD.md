@@ -203,7 +203,7 @@ What each state does:
 |---|---|
 | `AUTO` | follow a **continuous path** through the taught poses (quintic, smooth trapezoid speed profile); it only stops at pick, place and home (`K = K_auto`) |
 | `COMPLIANT` | the path (or a return) eases to a stop over 0.5 s (S-curve), then the arm follows the hand (shaped admittance, `K = 0`, **light guide deadband**) |
-| `RETURN` | smooth move from where the hand left it back to the **exact point where it left the path**, then the same path continues |
+| `RETURN` | starts with the hand's last velocity fading out (no stop at release), smooth move back to the **exact point where it left the path**, then the same path eases back in over 0.6 s |
 | `SETTLE` | at pick / place / home only: slow integral on the angle error removes the stiction offset (now within 0.4 deg) |
 | `FLOAT` | no spring (`kp = 0`), gravity compensation + damping only; latched until `r` |
 | `PARK` | slow move back to the start pose, then motors off (never off in the air) |
@@ -285,7 +285,7 @@ measured with spectra, step responses, A/B tests and calibration sweeps before e
 | Following a hand | shaped: 5 kg hand mass, 20 N/(m/s), 0.6 s ramp-in, accel limit 1.8 rad/s^2 |
 | Push to start following | ~2.3 Nm base/shoulder, ~2.6 Nm elbow (about 9 N on the forearm) in the mission; ~1.3 Nm when hand-guiding |
 | Release time | 1.5 s |
-| Touch response | motion eases out in 0.5 s; jolt mean 133 / max 170 deg/s^2 |
+| Touch response | motion eases out in 0.5 s, coasts out on release, eases back in on resume; mission accel <= 63 deg/s^2 |
 | Collision (E-stop) | 8/8/6/3/2/1.5 Nm |
 | Mission speed | `--speed 0.5`: joints up to ~23 deg/s, one cycle ~37 s |
 | Waypoint accuracy | <= 0.4 deg at pick / place / home |
@@ -475,6 +475,9 @@ within 0.4 deg on every joint):
 | Soft motor loop (kp 3x below Seeed defaults) + weak damping | kp 120/150/150/50, kd for damping ratio 0.9 | lag 3x smaller, stalls ~0 |
 | **Motor cogging torque** (2.86 deg period, ~1 Nm) | cogging compensation from a calibration sweep | ripple -70 % |
 | Jolt when touched | S-curve ease-out of path and return (0.5 s), follow ramp 0.6 s, accel limit 1.8 rad/s^2 | mean 252 -> 133, max 313 -> 170 deg/s^2 |
+| Jump when resuming the path | ease-in over 0.6 s after a return | 533 -> <= 63 deg/s^2 |
+| Sharp turns at pass-through poses | path timing with speed AND acceleration limits (forward/backward pass) | 507 -> 92 deg/s^2 (sim) |
+| Stop at release while still moving | the hand's last velocity fades out (0.15 s) into the return | 213-219 -> 50-88 deg/s^2 |
 
 ---
 
@@ -521,7 +524,7 @@ Videos: [`media/final_mission_h264.mp4`](media/final_mission_h264.mp4) (100 s) a
 
 **Still open / limits**
 
-- **Jolt when a push is detected: fixed (2026-12-10).** In the final run touches during a *return* froze the return
+- **Touch, release and resume jerks: fixed (2026-12-10, final push-response run below).** First round: In the final run touches during a *return* froze the return
   motion instantly (243-313 deg/s^2) and the ease-out on the path overlapped with the hand-follow start. Now every
   motion (path or return) eases out with a 0.5 s S-curve, and the follow ramps in over 0.6 s with a 1.8 rad/s^2 limit.
   Real arm, 16 pushes (many during returns): mean **242 -> 133 deg/s^2**, worst **313 -> 170**, peaks 0.2-0.5 s after the
@@ -533,3 +536,33 @@ Videos: [`media/final_mission_h264.mp4`](media/final_mission_h264.mp4) (100 s) a
 - **Cogging table is per motor**: recalibrate (`w` sweeps + `tools/cogging_fit.py`) after replacing or re-zeroing a motor.
 - **Wrist pitch** has the largest remaining ripple (0.08 deg); its cogging fit is the weakest (R^2 0.87).
 - Not a certified safety system (see README section 13).
+
+### Final push-response run (2026-12-10 01:40)
+
+After the touch fix, a closer look at the remaining commanded-acceleration spikes found three more causes, all fixed:
+
+1. **Resume jump** (6 of 8 big spikes, up to 533 deg/s^2): after a return the mission path continued at the speed it had
+   when it was paused (0 -> 23 deg/s in 0.1 s). Now the path eases back in over 0.6 s.
+2. **Sharp turns at pass-through poses** (507 deg/s^2 in simulation): the path was re-timed by joint *speed* limits only,
+   which turned gentle curves into sharp turns at full speed. Now the path is timed with speed **and acceleration**
+   limits (forward/backward pass over the path, curvature limit, smoothed for jerk).
+3. **Stop at release while still moving** (213-219 deg/s^2 when let go at 8-11 deg/s): the return started from rest.
+   Now the hand's last velocity fades out (0.15 s) into the return.
+
+Recorded run, 2 missions, 9 pushes (log `logs/auto_motorbridge_20261210_013946.npy`):
+
+| | value |
+|---|---|
+| mission (incl. resume) commanded acceleration | max **63** deg/s^2, 99 % below 52 (was 533) |
+| release | mean 49, max 88 deg/s^2 (was up to 219) |
+| touch onset | mean 153 deg/s^2; the largest (309) is the arm following a firm 3.4 Nm hand push, not a controller jerk |
+| following a hand | 98 % of the time below 150 deg/s^2 (the hand sets the pace) |
+| stalled while moving | base 0.0 %, shoulder 0.0 %, elbow 0.0 %, wrist pitch 0.2 % |
+| position ripple RMS | 0.046 / 0.031 / 0.037 / 0.070 deg |
+| pick / place / home | within 0.3 deg |
+| elbow temperature | max 52 C |
+
+![final push response](media/final_push_highlight.gif)
+
+Videos: [`media/final_push_response_h264.mp4`](media/final_push_response_h264.mp4) (87 s),
+[`media/final_push_highlight_2x.mp4`](media/final_push_highlight_2x.mp4) (15 s).

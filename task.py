@@ -38,7 +38,7 @@ class ViaTrajectory:
     Velocity at an intermediate pose = blend * average of the neighbouring segment slopes, and 0 for a joint
     that reverses direction there (no overshoot). Endpoints start and stop at rest. Phase advances by
     dt * scale, so slowing down / pausing / resuming stays smooth like Trajectory."""
-    def __init__(self, points, vmax, blend=0.8, tmin=0.8, snap_deg=2.0):
+    def __init__(self, points, vmax, blend=0.8, tmin=0.8, snap_deg=2.0, amax=3.0):
         P = [np.array(p, float) for p in points]; self.P = P; n = len(P) - 1
         self.T = [max(tmin, 1.6 * float(np.max(np.abs(P[i + 1] - P[i]) / vmax))) for i in range(n)]
         V = [np.zeros_like(P[0]) for _ in P]
@@ -59,7 +59,25 @@ class ViaTrajectory:
         l = np.concatenate([[0.0], np.cumsum(np.maximum(dl, 1e-9))])
         self.Q, self.l, self.L, self.segid = Q, l, l[-1], np.array(segid)
         self.dQ = np.gradient(Q, l, axis=0)
-        self.Ttot = max(tmin, self.L / (1.0 - RAMP)); self.t = 0.0; self.seg = 0
+        # --- time-parameterisation with speed AND acceleration limits (forward / backward pass) ---
+        # l = "time at full speed" along the path, so dq/dl <= vmax and the path speed sdot = dl/dt <= 1.
+        # Joint accel  qdd = q''(l) sdot^2 + q'(l) sddot  must stay below amax: limit sdot at tight turns
+        # (curvature term) and the path acceleration sddot (tangent term). Then start/stop at rest.
+        amax = np.asarray(amax, float) if np.ndim(amax) else np.full(Q.shape[1], float(amax))
+        ddQ = np.gradient(self.dQ, l, axis=0)
+        k = np.ones(len(l))
+        for j in np.flatnonzero(~tiny):
+            k = np.minimum(k, np.sqrt(amax[j] / np.maximum(np.abs(ddQ[:, j]), 1e-9)))
+        a_s = float(np.min(amax[~tiny] / np.maximum(np.max(np.abs(self.dQ[:, ~tiny]), axis=0), 1e-9))) if np.any(~tiny) else 1.0
+        sd = np.minimum(k, 1.0); sd[0] = sd[-1] = 0.0
+        dls = np.diff(l)
+        for i in range(1, len(l)):  sd[i] = min(sd[i], np.sqrt(sd[i - 1] ** 2 + 2 * a_s * dls[i - 1]))
+        for i in range(len(l) - 2, -1, -1): sd[i] = min(sd[i], np.sqrt(sd[i + 1] ** 2 + 2 * a_s * dls[i]))
+        w = 15; sd = np.convolve(np.pad(sd, w, mode="edge"), np.ones(2 * w + 1) / (2 * w + 1), mode="same")[w:-w]   # limit jerk
+        sd[0] = sd[-1] = 0.0
+        dt_seg = 2 * dls / np.maximum(sd[1:] + sd[:-1], 1e-6)
+        self.tl = np.concatenate([[0.0], np.cumsum(dt_seg)]); self.sd = sd
+        self.Ttot = max(tmin, self.tl[-1]); self.t = 0.0; self.seg = 0
     @property
     def done(self): return self.t >= self.Ttot
     def _eval(self, i, u, T):
@@ -71,7 +89,7 @@ class ViaTrajectory:
         return h00*p0 + h01*p1 + h10*v0 + h11*v1, (d00*p0 + d01*p1 + d10*v0 + d11*v1) / T
     def step(self, dt, scale):
         self.t = min(self.Ttot, self.t + dt * scale)
-        h, dh = profile(self.t / self.Ttot); lnow = self.L * h; ldot = self.L * dh / self.Ttot
+        lnow = float(np.interp(self.t, self.tl, self.l)); ldot = float(np.interp(lnow, self.l, self.sd))
         k = min(max(int(np.searchsorted(self.l, lnow)), 1), len(self.l) - 1); self.seg = int(self.segid[k])
         f = (lnow - self.l[k - 1]) / max(self.l[k] - self.l[k - 1], 1e-12)          # one lookup, all joints
         q = self.Q[k - 1] + f * (self.Q[k] - self.Q[k - 1])

@@ -47,10 +47,11 @@ and resumed, pick/place reached within 1 deg, gripper opening/closing, no faults
 | `guide` | **Hand-guiding**: push the arm and it follows, let go and it stays. Teach poses with `s <name>`. |
 | `auto`  | **Mission**: open gripper, go above the object, down, close gripper, up, over, down, open, up, home. Push it any time: it follows you, then returns to its path and continues. |
 
-![final smooth mission](media/final_highlight.gif)
+![final push response](media/final_push_highlight.gif)
 
-_Final version (2026-12-10, 2.5x speed): smooth continuous mission, pick and place, a hand pushes the arm, it follows,
-returns to its path and resumes. More pictures and videos: [section 7](#7-recording-a-video)._
+_Final version (2026-12-10, 2.5x speed): smooth mission, a hand pushes the arm several times, it eases out, follows the
+hand, coasts out when released, returns to its path and eases back in. More pictures and videos:
+[section 7](#7-recording-a-video)._
 
 ---
 
@@ -261,7 +262,21 @@ Camera source (`--camera`): by default the recorder reads the **nwaves-cams** st
 never fights other programs for the webcam. `--camera 0` opens the webcam directly instead; that only works if nothing
 else holds `/dev/video0` (on dexstro `nwaves-cams` and the `rebot-teleop` container both do).
 
-**Final run** (2026-12-10, after the smoothness work: stiff motor loop, cogging cancellation, continuous paths, speed 0.5;
+**Final push-response run** (2026-12-10 01:40, all fixes: accel-limited paths, S-curve ease-out on touch,
+coast-out on release, ease-in on resume; 2 missions, 9 pushes, pick/place within 0.3 deg, mission accelerations
+<= 63 deg/s^2)
+
+| | |
+|---|---|
+| ![pick](media/push_01_pick_grip.jpg) | ![push](media/push_02_hand_push_following.jpg) |
+| At `pick`: gripper CLOSE | A hand pushes: the arm eases out and follows |
+| ![return](media/push_03_returning_to_path.jpg) | ![place](media/push_04_place_release.jpg) |
+| Released: returning to the path | At `place`: gripper OPEN |
+
+Videos: [`media/final_push_response_h264.mp4`](media/final_push_response_h264.mp4) (whole run, 87 s) and
+[`media/final_push_highlight_2x.mp4`](media/final_push_highlight_2x.mp4) (15 s highlight).
+
+**Earlier final run** (2026-12-10 01:15, after the smoothness work: stiff motor loop, cogging cancellation, continuous paths, speed 0.5;
 2 missions, 12 pushes, pick/place within 0.4 deg, every push followed, returned and resumed)
 
 | | |
