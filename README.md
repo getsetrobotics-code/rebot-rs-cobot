@@ -13,6 +13,8 @@ There is **no force/torque sensor**. The arm "feels" your hand from the motor cu
 
 **How it works, with diagrams and real-data plots: [METHOD.md](METHOD.md).**
 
+**Smoothness analysis (why it was jerky, what changed, before/after on the real arm): [METHOD.md section 10](METHOD.md#10-smoothness-why-the-motion-was-jerky-and-what-was-changed-2026-12-10).**
+
 Status (2026-12-09): working on the real arm. 3 full missions in a row, 6 pushes, each one followed
 and resumed, pick/place reached within 1 deg, gripper opening/closing, no faults.
 
@@ -288,9 +290,12 @@ Everything is in `config.yaml`. The values that matter most:
 
 | Key | Value | Meaning / when to change |
 |---|---|---|
-| `impedance.kp` / `kd` | 40/40/30/15/10/8, 2/2/1.5/0.8/0.5/0.4 | joint stiffness/damping (inside the motor) |
+| `impedance.kp` / `kd` | 55/40/40/15/10/8, 2.5/2/2/0.8/0.5/0.4 | joint stiffness/damping (inside the motor) |
 | `gravity_model` | forearm x1.497, wrist x1.031, link2 COM +78 mm | re-fit if you add a tool or payload |
-| `admittance.D` | 3/3/2.2/0.8/0.6/0.5 | **lower = lighter** to push, higher = heavier |
+| `admittance.D` | 3/3/2.2/0.8/0.6/0.5 | joint damping while following (fallback when `shaped` is off) |
+| `admittance.D_auto` | 7/7/5.1/2.2/1.6/1.25 | mission damping with `K_auto` (damping ratio ~0.9) |
+| `admittance.shaped` | 5 kg, 20 N/(m/s), accel 2.5 rad/s^2 | **following feel** at the hand: lower damping = lighter, higher mass = smoother |
+| `friction_comp.coulomb` | 0.6/0.2/0.3/0.1/0.06/0.14 Nm | anti stick-slip feedforward; too high -> buzzing/overshoot |
 | `admittance.M` | 0.6/0.6/0.4/0.15/0.1/0.08 | virtual inertia (smoothness) |
 | `admittance.deadband` | 0.6/0.7/0.7/0.2/0.15/0.1 Nm | guide mode; raise if it drifts alone |
 | `admittance.deadband_auto` | 1.6/1.6/1.9/0.8/0.35/0.5 Nm | mission; raise if it stops by itself, lower to react to lighter touches |
@@ -408,5 +413,6 @@ is what commercial cobots do. Uses:
 | `STEPS.md` | the original step-by-step bring-up notes |
 | `original/` | the code as received (before the fixes) |
 | `tools/can_sniff.py` | raw CAN frame dump for debugging |
+| `tools/analyze_smoothness.py`, `tools/compare_smoothness.py` | jerkiness plots / before-after numbers from mission logs |
 | `logs/` | run logs (`.npy`) |
 | `media/` | recordings |

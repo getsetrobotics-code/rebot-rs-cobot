@@ -267,3 +267,67 @@ heating (temperature park, start check), stopping short at pick (settle integral
 
 The same architecture (impedance in the drive, admittance outside, sensorless contact estimation) is what
 industrial cobots use; here it runs on a low-cost arm with only motor current sensing.
+
+---
+
+## 10. Smoothness: why the motion was jerky and what was changed (2026-12-10)
+
+Analysis of the recorded mission (`tools/analyze_smoothness.py`, `tools/compare_smoothness.py`):
+
+| Cause | Evidence | Fix |
+|---|---|---|
+| **Stick-slip** in the gearboxes | elbow stalled 25 % of the time it was commanded to move, moving in 0 -> 25 deg/s pulses; breakaway ~1.5 Nm vs sliding 0.34 Nm | **friction feedforward** along the commanded motion (`friction_comp`, ~85 % of the identified sliding friction); base/elbow kp 40->55, 30->40 |
+| **Jolt when a push is detected** | commanded acceleration 210-280 deg/s^2 at every touch: the deadband switched 1.6 -> 0.6 Nm instantly | deadband blended over 0.4 s, S-curve ramp-in, **acceleration limit** 2.5 rad/s^2 while following |
+| **Underdamped virtual spring** in the mission | M, D, K_auto gave damping ratio 0.33-0.39 (27-34 % overshoot) | `D_auto` for damping ratio ~0.9; light `D` kept only for following |
+| **Force independency** (joints react on their own) | the hand moved 30-51 deg off the push direction, 20x easier in one direction than another | **Jacobian-shaped following** (below) |
+| Payload | torques empty vs carrying the cube differ by 0.1-0.2 Nm | not a cause |
+
+### Jacobian-shaped following
+
+A true hand-space admittance needs a clean hand force, but the force estimated from motor currents is too noisy:
+2.9 N median and 6-14 N peaks with nobody touching (your pushes are ~4 N). So the push is first cleaned per joint
+(joint deadband, as before) and then drives a joint-space mass-damper whose matrices are shaped by the Jacobian:
+
+```
+M(q) x'' + D(q) x' = tau_eff,     M(q) = J^T Mc J + m0 I,     D(q) = J^T Dc J + d0 I
+```
+
+With `Mc`, `Dc` diagonal in hand space (5 kg, 20 N/(m/s)), the **hand** behaves like one mass-damper, the same in every
+direction. For a 10 N push the hand now moves 9-14 deg off the push direction (was 34-49 deg), and the speed differs
+1.4x between directions (was ~2x, up to 20x for small pushes).
+
+```mermaid
+flowchart LR
+    T["joint push estimate<br/>tau_ext"] --> DB["per-joint deadband<br/>(removes noise, stiction)"]
+    DB --> S["M(q) x'' + D(q) x' = tau_eff<br/>M, D = J^T (hand mass, damping) J"]
+    S --> L["S-ramp + accel limit"]
+    L --> X["joint offset x, x'"]
+    X --> Q["q_des = q_ref + x"]
+```
+
+### Before / after on the real arm (2 missions, 8 pushes each)
+
+| Metric | Before | After |
+|---|---|---|
+| Elbow stalled while commanded to move | 25 % | 15 % |
+| Base stalled | 21 % | 13 % |
+| Elbow mean tracking error | 2.2 deg | 1.2 deg |
+| Base mean tracking error | 1.2 deg | 0.5 deg |
+| Wrist pitch stalled | 19 % | 17 % |
+| Jolt at push detection (mean peak) | 252 deg/s^2 | 183 deg/s^2 (most pushes 113-155) |
+| Faults / settle timeouts | 0 | 0 |
+
+| Before | After |
+|---|---|
+| ![before stick-slip](media/analysis_before_stickslip.png) | ![after stick-slip](media/analysis_after_stickslip.png) |
+| ![before push](media/analysis_before_push.png) | ![after push](media/analysis_after_push.png) |
+
+Torques over the whole mission (white = moving empty, green = carrying the cube, orange = being pushed):
+![torques after](media/analysis_after_torques.png)
+
+Video of the run after the changes: [`media/mission_smooth_h264.mp4`](media/mission_smooth_h264.mp4).
+
+**Still open:** the elbow and wrist still stick-slip when moving slowly (15-17 % stalls at 25 % speed). Breakaway
+friction (~1.5 Nm) is far above sliding friction, which feedforward alone cannot cover. Next options: run faster
+(stick-slip falls with speed), a small torque dither while moving, more elbow stiffness, or a velocity-based
+friction observer.
