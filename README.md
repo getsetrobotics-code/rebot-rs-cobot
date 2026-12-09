@@ -15,8 +15,10 @@ There is **no force/torque sensor**. The arm "feels" your hand from the motor cu
 
 **Smoothness analysis (why it was jerky, what changed, before/after on the real arm): [METHOD.md section 10](METHOD.md#10-smoothness-why-the-motion-was-jerky-and-what-was-changed-2026-12-10).**
 
-Status (2026-12-09): working on the real arm. 3 full missions in a row, 6 pushes, each one followed
-and resumed, pick/place reached within 1 deg, gripper opening/closing, no faults.
+**Status (2026-12-10): final.** Smooth continuous pick-and-place at 50 % speed (~37 s per cycle), every push
+followed, released, returned to the path and resumed; pick/place/home within 0.3 deg; joints never stick
+(<= 0.2 %); position ripple 0.03-0.07 deg; mission accelerations <= 63 deg/s^2 even through pushes, releases and
+resumes; gripper picks and places the cube; no faults. Numbers: [section 10](#10-measured-results).
 
 ---
 
@@ -123,9 +125,21 @@ Each RobStride motor runs **MIT mode**: it computes its own torque at kHz rate
 
     tau = kp (q_des - q) + kd (qd_des - qd) + tau_ff
 
-We send `q_des, qd_des, kp, kd, tau_ff` at 200 Hz. `tau_ff = g(q)` is the **gravity compensation**, so the
-motors carry the arm's weight and the springs (`kp`) only deal with errors. The arm feels like a
+We send `q_des, qd_des, kp, kd, tau_ff` at 200 Hz. The feedforward is
+
+    tau_ff = g(q)  +  Fc tanh(qd_des / v_s)  -  T_cog(q)
+             gravity   sliding friction       motor cogging, cancelled
+
+so the motors carry the arm's weight and the springs (`kp`) only deal with errors. The arm feels like a
 spring-damper around the commanded pose (an "impedance").
+
+The motor loop is **stiff** (kp 120/150/150/50/30/20 Nm/rad, kd for a damping ratio of ~0.9, about Seeed's
+defaults): a soft spring lets gearbox stiction hold a joint 1-2 deg off target, which shows up as creeping and
+stick-slip. The softness you feel when pushing the arm comes from the admittance loop (3.4), not from `kp`.
+
+**Cogging**: the RobStride motors have a cogging torque (~1 Nm, repeating every 2.86 deg of joint angle on the RS06,
+2.59 deg on the RS00) that made the arm shudder. It was measured with slow calibration sweeps, fitted per joint
+(`cogging.yaml`) and is cancelled every cycle (ripple -53 to -76 %).
 
 ### 3.2 Gravity model (identified on this arm)
 The URDF masses were wrong. Measured on the real arm, holding still in many poses:
@@ -151,17 +165,25 @@ The external torque is turned into **motion**. Per joint, a virtual mass-damper(
 
     M x'' + D x' + K x = tau_ext,      q_des = q_ref + x
 
-- during the mission `K = K_auto`: small pushes are absorbed and spring back to the path,
-- when you really touch it (`touched`), `K = 0`: **it floats with your hand** (speed limited to 0.6 rad/s),
+- during the mission `K = K_auto` with damping `D_auto` (damping ratio ~0.9): small pushes are absorbed and spring
+  back to the path without overshoot,
+- when you really touch it (`touched`), `K = 0`: **it floats with your hand**. The mass and damping are shaped by the
+  Jacobian (`M = J^T Mc J`, `D = J^T Dc J`, 5 kg and 20 N/(m/s) at the hand), so the hand moves in the direction you push
+  with the same feel in every direction; it ramps in over 0.6 s with a 1.8 rad/s^2 acceleration limit
+  (speed limited to 0.6 rad/s),
 - a **deadband** ignores the few tenths of Nm of model error and gearbox stiction.
 
 ### 3.5 Supervisor (the cobot behaviour)
 States: `AUTO` (mission), `COMPLIANT` (following you), `HOLD`, `RETURN_HOME`, plus `FLOAT` (fault) and `PARK`.
 - **touched** (filtered tau_ext above deadband + threshold on any joint) -> `COMPLIANT`, mission paused,
-- **released** (no touch for 1.5 s) -> drive back to the exact point where it left the path, then resume the
-  mission where it was (same trajectory, same phase),
-- **arrived at a waypoint** -> settle: a slow integral on the position error removes the gearbox stiction offset
-  until the arm is within 1 deg (pick/place) or 2.5 deg (others), max 3 s,
+- **mission motion**: three continuous paths (home -> pick, pick -> place, place -> home) through the taught poses,
+  timed with joint speed **and** acceleration limits; it only stops where the gripper works,
+- **touched** while moving -> the motion (mission path or return) eases to a stop over 0.5 s (S-curve) while the
+  hand-follow ramps in,
+- **released** (no touch for 1.5 s) -> the hand's last velocity fades out, the arm drives back to the exact point
+  where it left the path, and the mission **eases back in** over 0.6 s (same trajectory, same phase),
+- **arrived at pick / place / home** -> settle: a slow integral on the position error removes the gearbox stiction
+  offset until the arm is within 1 deg (pick/place) or 2.5 deg (home), max 3 s (in practice within 0.3 deg),
 - **grip steps** -> gripper open/close with a 1 Nm torque limit.
 
 ---
@@ -171,8 +193,8 @@ States: `AUTO` (mission), `COMPLIANT` (following you), `HOLD`, `RETURN_HOME`, pl
 | What you do | Torque needed | What the arm does |
 |---|---|---|
 | Light touch during the mission | below ~2.3 Nm base/shoulder, ~2.6 Nm elbow | absorbs it (spring), stays on its path |
-| Firm push (~9 N at the forearm) | above that | **"touched -> following you"**: floats with your hand, light feel |
-| Let go | no touch for 1.5 s | **"released -> returning to the path"**, then **"back on the path -> resuming"** |
+| Firm push (~9 N at the forearm) | above that | **"touched -> following you"**: its motion eases out (0.5 s) and it floats with your hand, light feel, moving the way you push |
+| Let go | no touch for 1.5 s | **"released -> returning to the path"** (it coasts out, no sudden stop), then **"back on the path -> resuming"** (eases back in, no jump) |
 | Push again while it returns | | follows you again, still returns to the *original* path point |
 | Hard shove / collision | > 8 Nm (base, shoulder), 6 Nm (elbow), 3/2/1.5 Nm (wrist) | **E-STOP -> FLOAT**: no spring, gravity compensation only, latched until `r` |
 | Hand-guiding (`guide`) | ~1.3 Nm to start | follows, stays where you leave it |
@@ -196,18 +218,25 @@ P=~/rebot-holoscan/.venv-holoscan/bin/python
 
 $P main.py --backend motorbridge --stage probe                    # read-only check
 $P main.py --backend motorbridge --stage guide                    # hand-guide / teach
-$P main.py --backend motorbridge --stage auto --speed 0.25 --cycles 3     # mission (type g)
-$P main.py --backend motorbridge --stage auto --speed 0.25 --cycles 3 --record media/run.mp4
+$P main.py --backend motorbridge --stage auto --speed 0.5 --cycles 2      # mission (type g)
+$P main.py --backend motorbridge --stage auto --speed 0.5 --cycles 2 --record media/run.mp4   # + video
 ```
 
 **Keys** (type + Enter): `g` start mission, `q` park & disable, `r` resume after FLOAT,
-`s <name>` save current pose, `m <joint> <deg>` nudge a joint (hold stage), `x` exit leaving motors ON (emergency only), `h` help.
+`s <name>` save current pose, `m <joint> <deg>` nudge a joint, `k <joint> <deg>` quick step (identification),
+`w <joint> <deg> <deg/s>` constant-speed sweep (cogging calibration) (`m`/`k`/`w` in the hold stage), `x` exit leaving
+motors ON (emergency only), `h` help.
 Ctrl-C = `q`. A second Ctrl-C while parking = `x`.
 
 Remote/scripted control: start with `tail -f /tmp/cobot_keys | $P main.py ...` and send keys with
 `echo g >> /tmp/cobot_keys` (this is how the runs were operated from another machine).
 
 Simulation (no arm): `$P main.py --backend sim --stage auto --demo-touch --keys "1:g" --duration 60`.
+
+**Recalibrate the cogging table** after a motor is replaced or re-zeroed (it is tied to each rotor angle): run the
+hold stage with `--log-every 1` and slow sweeps (`w <joint> <+-deg> 3`) over each joint's working range in both
+directions, then `python tools/cogging_fit.py logs/<that log>.npy cogging.yaml media/cogging_fit.png` (adjust the
+sweep time windows at the top of the script). METHOD.md section 10, round 5 shows the procedure that was used.
 
 ---
 
@@ -361,16 +390,27 @@ Everything is in `config.yaml`. The values that matter most:
 
 ## 10. Measured results
 
+Final version, real arm, 2 missions at `--speed 0.5` with 9 hand pushes (recorded run 2026-12-10 01:40, log
+`logs/auto_motorbridge_20261210_013946.npy`; details and earlier runs in METHOD.md sections 10-11):
+
 | Item | Value |
 |---|---|
-| Control loop | 200 Hz, 0 overruns in 40 000 cycles |
+| Control loop | 200 Hz (5.0 +- 0.2 ms), 0 late cycles |
 | Enable | < 0.1 deg movement |
-| Hold accuracy | <= 1 deg (2.5 deg while moving) |
-| Pick/place accuracy (auto, settle on) | <= 1.0 deg on all joints (before settle: 19 mm short at pick) |
-| Mission | 3 cycles in 201 s at 25 % speed, 6 pushes all followed and resumed, 0 false stops |
-| Push needed to follow (guide) | ~0.85-1.2 Nm at 10 deg/s |
+| Mission cycle | ~37 s at 50 % speed (first version: ~115 s at 25 %), 3 stops per cycle (pick, place, home) |
+| Pick / place / home accuracy | <= 0.3 deg on all joints (first version: 19 mm short, then <= 1 deg) |
+| Joints stuck while commanded to move | base 0.0 %, shoulder 0.0 %, elbow 0.0 %, wrist pitch 0.2 % (first version: up to 25 %) |
+| Position ripple while moving (RMS) | 0.046 / 0.031 / 0.037 / 0.070 deg (first version: ~0.2 deg) |
+| Tracking lag | 0.11 / 0.17 / 0.22 / 0.19 deg (first version: 0.3-0.9 deg) |
+| Mission accelerations (incl. resumes) | max 63 deg/s^2 (before the fixes: up to 533) |
+| When touched | motion eases out over 0.5 s; touch-onset accel mean 153 deg/s^2 (was 242); the highest values are the arm following a firm hand push |
+| When released | coasts out into the return, max 88 deg/s^2 (was up to 219) |
+| Pushes | 9 of 9 followed, returned to the path and resumed, 0 false stops, 0 faults |
+| Push needed to start following | ~2.3 Nm base/shoulder, ~2.6 Nm elbow in the mission (~9 N on the forearm); ~1.3 Nm when hand-guiding |
+| Hand direction vs push direction (following) | 9-14 deg off (plain joint admittance: 30-51 deg) |
 | Gravity model residual | <= 0.77 / 0.95 / 0.17 Nm (shoulder/elbow/wrist), rest = stiction |
-| Elbow temperature | +16 C over 3 cycles (29 -> 45 C); ~5 cycles before the 65 C limit |
+| Cogging cancellation | ripple -76 / -68 / -71 / -53 % (base / shoulder / elbow / wrist pitch) |
+| Elbow temperature | max 52-54 C after back-to-back runs (limit 65 C, start refused above 50 C) |
 
 Logs: `logs/<stage>_<backend>_<time>.npy` (columns: t, state, mode, q[6], q_des[6], qd[6], tau_meas[6],
 tau_ext[6], g[6], status[6], temp[6]).
@@ -392,8 +432,17 @@ tau_ext[6], g[6], status[6], temp[6]).
 | Elbow reached 66 C | forearm is heavy, 7 Nm continuous | over-temp parks + disables; refuse hot start; keep motors off between runs |
 | Pick 19 mm short | stiction + finite kp | settle phase with slow integral |
 | Pushed arm continued from where it was left | (design) | now returns to the path point, then resumes |
+| Stop-and-go at every pose | 9 separate rest-to-rest moves + settle at each | continuous paths, stop only at pick / place / home |
+| Creeping / stick-slip | joints asked to move at 1-6 deg/s; soft motor loop (kp 3x below Seeed defaults) | faster smooth profile, speed 0.5, stiff kp with damping ratio 0.9 |
+| 2-4 Hz wobble | motor loop under-damped (damping ratio 0.34) | kd set for damping ratio 0.9 |
+| Remaining shudder, unaffected by gains | **motor cogging** (~1 Nm, 2.86 deg period) | identified per joint and cancelled (`cogging.yaml`) |
+| Dither | tried at 3 strengths | no effect, kept small |
+| Hand moved 30-51 deg off the push | joint-space admittance treats joints separately | Jacobian-shaped following (true hand-space admittance needs a clean force: the sensorless hand force is 3-14 N of noise) |
+| Jolt when touched | instant freeze of the path / return | S-curve ease-out, gentler follow ramp |
+| Jump when resuming / sharp corners / stop at release | path continued at paused speed; timing ignored acceleration; return started from rest | ease-in on resume; speed + acceleration limited path timing; velocity fade-out on release |
 | `can0` down after reboot | not persistent | `sudo ip link set can0 up type can bitrate 1000000` |
-| Webcam busy | `rebot-teleop` container holds `/dev/video0` | stop it while recording |
+| Webcam busy | `nwaves-cams` (and `rebot-teleop`) hold `/dev/video0` | the recorder reads the shared nwaves-cams stream |
+| Runs without `--record` crashed at start | `print` override made a local name | fixed |
 
 ---
 
@@ -416,8 +465,13 @@ is what commercial cobots do. Uses:
 ## 13. Limitations and next steps
 
 - Not a certified safety system: no safety-rated stop, no ISO 10218 / ISO/TS 15066 validation. Use with a hand on the power switch.
-- Torque from motor current: ~0.5-1 Nm stiction makes very light touches invisible; a joint torque or wrist F/T sensor would help.
-- Elbow heating limits continuous running (~5 cycles at 25 % speed). A lighter tool, shorter holds or a counter-spring would help.
+- Torque from motor current: ~0.5-1 Nm stiction makes very light touches invisible, and the hand force estimated from
+  currents is too noisy for a true hand-space admittance; a joint torque or wrist F/T sensor would help.
+- Elbow heating: it carries ~7 Nm all the time (the forearm is 1.5x heavier than the URDF), ~52-54 C after back-to-back
+  runs. Keep the motors off between sessions; a lighter tool or a counter-spring would help.
+- The cogging table is tied to each motor: recalibrate after replacing or re-zeroing a motor.
+- When a firm hand push arrives while the arm moves fast, the follow start can still reach ~200-300 deg/s^2 (the arm is
+  following the hand); the ease-out is kept at 0.5 s on purpose so the arm stops within ~6 deg of a touch.
 - Joint-space paths between taught poses (no Cartesian straight lines, no obstacle avoidance).
 - Human detection (`perception.py`, RealSense + YOLO speed and separation monitoring) is written but not used: no depth camera on dexstro yet.
 - Gripper force is set by a fixed torque limit, no grasp detection yet.
@@ -432,18 +486,21 @@ is what commercial cobots do. Uses:
 | `hardware.py` | `MotorBridgeArm` (RobStride over motorbridge, sign/offset, enable sequence, gripper, health), `SimArm` |
 | `dynamics.py` | Pinocchio model + identified gravity corrections, FK, IK |
 | `observer.py` | momentum observer (external torque) |
-| `admittance.py` | admittance filter, deadband, anti-windup |
+| `admittance.py` | admittance filter, deadband, anti-windup; `ShapedFollow` (Jacobian-shaped following) |
 | `safety.py` | limits, torque-safe command, E-stop, tracking check, speed scaling |
-| `task.py` | min-jerk trajectory, pick-and-place sequence with settle, supervisor states |
+| `task.py` | smooth trajectories, continuous via-point paths (speed + acceleration limited), pick-and-place sequence with settle, supervisor states |
 | `perception.py` | optional RealSense + YOLO human/object detection (off) |
 | `recorder.py` | webcam recording with status overlay |
 | `METHOD.md` | the method explained with diagrams and plots |
 | `tools/make_method_plots.py` | regenerates the METHOD.md plots from `logs/` |
 | `config.yaml` | all parameters |
+| `cogging.yaml` | identified cogging torque per joint (period + 4 harmonics) |
 | `taught_poses.yaml` | the 6 taught poses |
 | `STEPS.md` | the original step-by-step bring-up notes |
 | `original/` | the code as received (before the fixes) |
 | `tools/can_sniff.py` | raw CAN frame dump for debugging |
 | `tools/analyze_smoothness.py`, `tools/compare_smoothness.py` | jerkiness plots / before-after numbers from mission logs |
+| `tools/wobble_check.py`, `tools/step_id.py`, `tools/dither_ab.py`, `tools/ripple_angle.py` | wobble spectrum, step-response identification, A/B ripple tests, ripple vs joint angle |
+| `tools/cogging_fit.py` | fits `cogging.yaml` from a calibration sweep log |
 | `logs/` | run logs (`.npy`) |
 | `media/` | recordings |
