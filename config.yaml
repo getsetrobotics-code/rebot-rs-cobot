@@ -47,7 +47,7 @@ limits:
 # Inner loop = joint IMPEDANCE (motor MIT mode):  tau = kp(q*-q) + kd(qd*-qd) + tau_ff,  tau_ff = g(q)
 impedance:
   kp: [55, 40, 50, 15, 10, 8]          # base 40->55, elbow 30->40->50: smaller stick-slip jumps (2026-12-09/10)
-  kd: [4.0, 2.5, 4.0, 1.2, 0.5, 0.4]   # more joint damping (inside the motor): brakes stick-slip bursts (2026-12-10)
+  kd: [4.0, 5.1, 6.4, 1.3, 0.55, 0.4]   # damping ratio ~0.9 (kd = 2*0.9*sqrt(kp*inertia)); was 0.34 on the elbow -> 2-4 Hz wobble (2026-12-10)
   gravity_scale: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]  # 1 = use gravity_model above (step-2b scales 0.85/1.11/1.06 failed when stretched)
 
 # Outer loop = ADMITTANCE:  M x'' + D x' + K x = tau_ext   (x = compliance offset, rad)
