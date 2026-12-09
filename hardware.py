@@ -73,6 +73,20 @@ class MotorBridgeArm(ArmInterface):
             try: mot.robstride_ping()
             except Exception: missing.append(i)
         if missing: raise ArmFault(f"no answer from motor id(s) {missing}: power? wiring? bitrate?")
+        self.dt = 1.0 / cfg["rate_hz"]; self.gm = None; self.g_on = False
+        g = cfg.get("gripper", {})
+        if g.get("enabled"):
+            try:
+                gm = self.ctrl.add_robstride_motor(g["motor_id"], h["host_id"], g["model"]); gm.robstride_ping()
+                gp = gm.robstride_get_param_f32(0x7019, 200)
+                lo, hi = sorted([g["closed_rad"], g["open_rad"]])
+                if lo - 0.3 <= gp <= hi + 0.3:
+                    self.gm = gm; self.g = g; self.g_pos = gp; self.g_cmd = gp; self.g_target = gp
+                else:
+                    print(f"[gripper] reading {gp:+.2f} rad outside calibrated {lo:+.2f}..{hi:+.2f} (turn offset after power cycle?)"
+                          " -> gripper left OFF, recalibrate")
+            except Exception as e:
+                print(f"[gripper] not available ({e}) -> left OFF")
 
     # --- helpers ---
     def _rx_count(self):
@@ -123,10 +137,17 @@ class MotorBridgeArm(ArmInterface):
                 self.disable()
                 raise ArmFault(f"joint{k+1} moved {np.degrees(moved[k]):.1f} deg while enabling -> disabled. "
                                "Check sign/offset/gravity model before retrying.")
+        if self.gm is not None:                          # gripper last: hold where it is
+            self.g_pos = self.gm.robstride_get_param_f32(0x7019, 200); self.g_cmd = self.g_target = self.g_pos
+            self.gm.ensure_mode(self.Mode.MIT, 1000); self.gm.enable(); self.g_on = True
         self.status0 = [s.status_code for s in self._states()]
         self._rx = self._rx_count(); self._quiet = 0
 
     def disable(self):
+        if self.gm is not None and self.g_on:
+            try: self.gm.disable()
+            except Exception as e: print(f"[disable] gripper: {e}")
+            self.g_on = False
         for j, mot in enumerate(self.m):
             try: mot.disable()
             except Exception as e: print(f"[disable] joint{j+1}: {e}")
@@ -139,6 +160,14 @@ class MotorBridgeArm(ArmInterface):
         for j, mot in enumerate(self.m):
             if self.enabled[j]:
                 mot.send_mit(float(qm[j]), float(vm[j]), float(kp[j]), float(kd[j]), float(tm[j]))
+        if self.g_on:                                    # gripper: speed-limited target, torque-limited by error clamp
+            s = self.gm.get_state()
+            if s is not None: self.g_pos = s.pos
+            step = self.g["vel"] * self.dt
+            self.g_cmd += float(np.clip(self.g_target - self.g_cmd, -step, step))
+            e = self.g["tau_max"] / self.g["kp"]
+            qg = float(np.clip(self.g_cmd, self.g_pos - e, self.g_pos + e))
+            self.gm.send_mit(qg, 0.0, float(self.g["kp"]), float(self.g["kd"]), 0.0)
 
     def health(self):
         """Comm watchdog on the CAN RX counter (MotorState has no timestamp) + temp + status."""
@@ -159,11 +188,16 @@ class MotorBridgeArm(ArmInterface):
 
     def info(self):
         st = self._states()
-        return {"temp": [round(max(s.t_mos, s.t_rotor)) if s else None for s in st],
-                "status": [s.status_code if s else None for s in st]}
+        out = {"temp": [round(max(s.t_mos, s.t_rotor)) if s else None for s in st],
+               "status": [s.status_code if s else None for s in st]}
+        if self.g_on: out["gripper_rad"] = round(self.g_pos, 2)
+        return out
 
     def set_gripper(self, opening):
-        pass  # gripper motor (id 7) is left disabled in this version
+        """0 = closed .. 1 = open (motor 7, calibrated range)."""
+        if self.gm is None: return
+        o = float(np.clip(opening, 0.0, 1.0))
+        self.g_target = self.g["closed_rad"] + o * (self.g["open_rad"] - self.g["closed_rad"])
 
     def close(self):
         try: self.ctrl.close()

@@ -25,7 +25,8 @@ class PickPlace:
     def __init__(self, cfg, model):
         self.wp = {k: np.array(v) for k, v in cfg["waypoints"].items()}
         self.model, self.vmax = model, np.array(cfg["limits"]["v_max"])
-        self.steps = [("move", "above_pick"), ("move", "pick"), ("grip", 0.0), ("move", "above_pick"),
+        self.grip_wait = cfg.get("gripper", {}).get("wait_s", 1.0)
+        self.steps = [("grip", 1.0), ("move", "above_pick"), ("move", "pick"), ("grip", 0.0), ("move", "above_pick"),
                       ("move", "above_place"), ("move", "place"), ("grip", 1.0),
                       ("move", "above_place"), ("move", "home")]
         self.i = 0; self.traj = None; self.wait = 0.0; self.gripper_cmd = None
@@ -46,7 +47,7 @@ class PickPlace:
         kind, arg = self.steps[self.i]
         if kind == "grip":
             self.gripper_cmd = arg; self.wait += dt
-            if self.wait > 1.0: self.wait = 0; self.i += 1; self.traj = None
+            if self.wait > self.grip_wait: self.wait = 0; self.i += 1; self.traj = None
             return q_start, np.zeros_like(q_start)
         if self.settle is not None: return self.settle.copy(), np.zeros_like(q_start)
         if self.traj is None: self.traj = Trajectory(q_start, self.wp[arg], self.vmax)

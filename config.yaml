@@ -22,6 +22,18 @@ hardware:                     # used when backend = motorbridge
   enable_check_deg: 3.0               # abort start-up if a joint moves more than this while enabling
   motor_torque_limit: false           # true = also write tau_max to each motor (RobStride param 0x700B, RAM only)
 
+gripper:                      # RobStride RS00, motor id 7 (calibrated by hand 2026-12-09)
+  enabled: true
+  motor_id: 7
+  model: rs-00
+  closed_rad: -0.10             # fingers touching
+  open_rad: 5.13                # fully open
+  kp: 3.0                       # Nm/rad
+  kd: 0.1
+  tau_max: 1.0                  # Nm grip torque limit (no crushing): position error is clamped to tau_max/kp
+  vel: 4.0                      # rad/s motor-side opening/closing speed (full stroke ~1.3 s)
+  wait_s: 2.0                   # task waits this long at each grip step
+
 limits:
   # URDF: j1 +-2.8, j2 0..3.14, j3 0..3.14, j4 +-1.57, j5 +-1.57, j6 +-3.14
   q_min: [-2.6, 0.0, 0.0, -1.45, -1.45, -2.9]   # rad
