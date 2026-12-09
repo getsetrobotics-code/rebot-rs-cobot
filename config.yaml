@@ -88,7 +88,7 @@ friction_comp:                 # feedforward that cancels sliding friction along
 
 cogging_comp:                  # cancel the motors' cogging torque (period 2.86 deg RS06, 2.59 deg RS00), tools/cogging_fit.py
   enabled: true
-  gain: 0.8                    # fraction of the identified cogging torque cancelled
+  gain: 1.0                    # fraction of the identified cogging torque cancelled (1.0 tested best, 2026-12-10)
   file: cogging.yaml
 
 path:

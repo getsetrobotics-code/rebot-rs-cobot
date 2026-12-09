@@ -410,7 +410,7 @@ About 1 Nm peak-to-peak (elbow ~1.9 Nm). It is inside the motor, so controller g
 
 **Fix: cogging compensation.** `tools/cogging_fit.py` fits each joint's cogging torque from slow calibration sweeps as a
 4-harmonic periodic function of the joint angle (R^2 0.87-0.98) into `cogging.yaml`; the controller adds the opposite
-torque every cycle (`cogging_comp`, gain 0.8). The stiff inner loop is kept: the softness you feel when pushing comes
+torque every cycle (`cogging_comp`, gain 1.0; 0.8 was tested first). The stiff inner loop is kept: the softness you feel when pushing comes
 from the admittance loop, the motor loop itself should be stiff.
 
 ![cogging fit](media/cogging_fit.png)
@@ -424,3 +424,27 @@ from the admittance loop, the motor loop itself should be stiff.
 
 Recalibrate (`--stage hold` with the sweep keys `w <joint> <deg> <deg/s>`, then `tools/cogging_fit.py`) after a motor is
 replaced or re-zeroed: the table is tied to each motor's rotor angle.
+
+Gain 1.0 (slow-move test): ripple RMS base 0.051, shoulder 0.035, elbow 0.037, wrist pitch 0.098 deg
+(-76 / -68 / -71 / -53 % against no cancellation).
+
+**Full mission with everything** (speed 0.5, 2 cycles, 6 pushes, all followed / returned / resumed, pick and place
+within 0.4 deg on every joint):
+
+| Joint | stalled while commanded to move | position ripple RMS | mean tracking lag |
+|---|---|---|---|
+| | soft gains -> kd fix -> **stiff + cogging cancel** | | |
+| base | 6.0 -> 2.4 -> **0.2 %** | 0.196 -> 0.176 -> **0.046 deg** | 0.30 -> 0.31 -> **0.10 deg** |
+| shoulder | 2.2 -> 0.7 -> **0.1 %** | 0.191 -> 0.093 -> **0.047 deg** | 0.62 -> 0.62 -> **0.22 deg** |
+| elbow | 2.3 -> 0.4 -> **0.2 %** | 0.206 -> 0.110 -> **0.042 deg** | 0.92 -> 0.61 -> **0.23 deg** |
+| wrist pitch | 5.3 -> 5.7 -> **0.4 %** | 0.264 -> 0.195 -> **0.079 deg** | 0.63 -> 0.61 -> **0.19 deg** |
+
+### Summary: why it was jerky and what fixed it
+
+| Cause | Fix | Effect |
+|---|---|---|
+| Stop at every waypoint (9 separate moves) | continuous quintic paths, stop only at pick / place / home | 10 -> 3 stops per cycle |
+| Joints asked to crawl at 1-6 deg/s (stick-slip) | smooth trapezoid profile, re-timed paths, speed 0.5 | stalls 25 % -> 4 % |
+| Soft motor loop (kp 3x below Seeed defaults) + weak damping | kp 120/150/150/50, kd for damping ratio 0.9 | lag 3x smaller, stalls ~0 |
+| **Motor cogging torque** (2.86 deg period, ~1 Nm) | cogging compensation from a calibration sweep | ripple -70 % |
+| Jolt when touched | S-ramp, accel limit, 0.3 s ease-out | 252 -> ~90-170 deg/s^2 |
