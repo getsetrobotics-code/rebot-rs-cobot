@@ -571,3 +571,7 @@ Contributed to the development, implementation, testing, and real-hardware valid
 - Collision detection and safety supervision.
 - Smooth trajectory planning and return-to-path behaviour.
 - Real-world testing, motor calibration, performance analysis, and technical documentation.
+
+## License
+
+MIT - see [LICENSE](LICENSE).
