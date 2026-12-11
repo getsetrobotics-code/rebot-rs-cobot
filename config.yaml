@@ -1,0 +1,128 @@
+# ---------- reBot Arm B601-RS cobot config ----------
+# Joint angles everywhere are in the URDF convention (rad). hardware.sign/offset map motor <-> URDF.
+backend: sim            # sim | motorbridge
+rate_hz: 200
+n_joints: 6
+urdf_path: "/home/dexstro/robots/rebotarm_ros2/third_party/reBotArm_control_py/urdf/RS/urdf/ReBot_Arm_RS.urdf"
+ee_frame: "gripper_end" # (was "end_link": that frame does not exist in the RS URDF)
+gravity_model:                # identified on this arm 2026-12-08 from still poses (j2 0-77 deg, j3 0-56 deg)
+  forearm_mass_scale: 1.497   # link3 is ~1.5x the URDF mass
+  wrist_mass_scale: 1.031     # link4-6 + gripper
+  link2_com_x_shift: 0.078    # m, upper-arm COM further out
+
+hardware:                     # used when backend = motorbridge
+  channel: can0               # PCAN-USB, 1 Mbit/s (ip link set can0 type can bitrate 1000000)
+  host_id: 0xFD
+  motor_ids: [1, 2, 3, 4, 5, 6]
+  models: ["rs-06", "rs-06", "rs-06", "rs-00", "rs-00", "rs-00"]
+  sign:   [1, 1, 1, 1, 1, 1]          # VERIFY in step 1 (Seeed default = +1 for all)
+  offset: [0, 0, 0, 0, 0, 0]          # rad, motor reading when the joint is at URDF zero; VERIFY in step 1
+  max_temp_c: 65                    # above -> park + disable (not float: holding keeps heating the elbow)
+  start_temp_max_c: 50              # hotter than this at enable -> disable again, let it cool
+  enable_check_deg: 3.0               # abort start-up if a joint moves more than this while enabling
+  motor_torque_limit: false           # true = also write tau_max to each motor (RobStride param 0x700B, RAM only)
+
+gripper:                      # RobStride RS00, motor id 7 (calibrated by hand 2026-12-09)
+  enabled: true
+  motor_id: 7
+  model: rs-00
+  closed_rad: -0.10             # fingers touching
+  open_rad: 5.13                # fully open
+  kp: 3.0                       # Nm/rad
+  kd: 0.1
+  tau_max: 1.0                  # Nm grip torque limit (no crushing): position error is clamped to tau_max/kp
+  vel: 4.0                      # rad/s motor-side opening/closing speed (full stroke ~1.3 s)
+  wait_s: 1.5                   # task waits this long at each grip step (full stroke takes ~1.3 s)
+
+limits:
+  # URDF: j1 +-2.8, j2 0..3.14, j3 0..3.14, j4 +-1.57, j5 +-1.57, j6 +-3.14
+  q_min: [-2.6, 0.0, 0.0, -1.45, -1.45, -2.9]   # rad
+  q_max: [ 2.6, 3.0, 3.0,  1.45,  1.45,  2.9]
+  v_max: [ 0.8, 0.8, 0.8, 1.2, 1.2, 1.5]        # rad/s autonomous speed (scaled by --speed)
+  v_comp_max: 0.6                                # rad/s while hand-guided (slow & safe)
+  tau_max: [20, 20, 12, 5, 5, 3]                 # Nm. Enforced on q_des (motor computes the PD itself)
+  track_err_max: 0.35                            # rad; |q_des - q| longer than track_err_time_s -> FLOAT
+  track_err_time_s: 0.3
+
+# Inner loop = joint IMPEDANCE (motor MIT mode):  tau = kp(q*-q) + kd(qd*-qd) + tau_ff,  tau_ff = g(q)
+impedance:
+  kp: [120, 150, 150, 50, 30, 20]       # stiff inner loop (Seeed MIT defaults are 50/150/150/50/50/50); compliance comes from the admittance (2026-12-10)
+  kd: [5.9, 10.0, 11.0, 2.4, 1.0, 0.5]   # damping ratio ~0.9 for these kp
+  gravity_scale: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]  # 1 = use gravity_model above (step-2b scales 0.85/1.11/1.06 failed when stretched)
+
+# Outer loop = ADMITTANCE:  M x'' + D x' + K x = tau_ext   (x = compliance offset, rad)
+admittance:
+  M: [0.6, 0.6, 0.4, 0.15, 0.1, 0.08]     # virtual inertia
+  D: [3.0, 3.0, 2.2, 0.8, 0.6, 0.5]       # virtual damping while FOLLOWING a hand (higher = heavier)
+  D_auto: [7.0, 7.0, 5.1, 2.2, 1.6, 1.25]  # mission (with K_auto): damping ratio ~0.9 instead of 0.35 (no overshoot)
+  K_auto: [25, 25, 20, 10, 8, 6]          # pulls back to the task path when not touched
+  K_free: 0.0                             # 0 = free float while hand-guiding
+  x_max: 1.2                              # max offset (rad)
+  deadband_auto: [1.6, 1.6, 1.9, 0.8, 0.35, 0.5]   # auto stage: PD fighting gearbox stiction reads as up to 1.4/1.5/1.7 Nm
+  deadband: [0.6, 0.7, 0.7, 0.2, 0.15, 0.1]   # Nm ignored; > model residual off the stops (step 2b: 0.26/0.57/0.06)
+  lowpass_hz: 8.0
+  shaped:                      # following a hand (guide + COMPLIANT): Jacobian-shaped mass/damping, hand moves the way you push
+    enabled: true
+    mass: 5.0                  # kg, virtual hand mass (smoothness, time constant mass/damping = 0.25 s)
+    damping: 20.0              # N/(m/s) at the hand: 10 N push -> ~0.35-0.45 m/s (joint speed cap 0.6 rad/s)
+    inertia: 0.08              # kg m^2, virtual rotational inertia
+    rot_damping: 0.3           # Nm/(rad/s)
+    reg_damping: 0.1           # small joint damping added (singularities)
+    ramp_s: 0.6                # push gain ramps in after a touch (S-curve, no jolt)
+    acc_max: 1.8               # rad/s^2 joint acceleration limit while following (~103 deg/s^2); was 2.5
+
+observer:                      # momentum observer for external torque (no F/T sensor needed)
+  gain: 40.0
+  tau_source: measured         # measured = motor feedback torque (real arm) | commanded (sim)
+  vel_lowpass_hz: 30.0         # finite-difference velocity filter (RobStride velocity feedback is not trusted)
+  friction_viscous: [0.3, 0.3, 0.2, 0.05, 0.05, 0.03]
+  friction_coulomb: [0.7, 0.25, 0.35, 0.12, 0.08, 0.17]   # identified sliding friction (missions 2026-12-09)
+  coulomb_vel: 0.1             # rad/s smoothing of the Coulomb sign (finite-difference velocity is noisy)
+
+friction_comp:                 # feedforward that cancels sliding friction along the COMMANDED motion (anti stick-slip)
+  coulomb: [0.6, 0.2, 0.3, 0.1, 0.06, 0.14]   # Nm, ~85 % of the identified sliding friction (no overcompensation)
+  v_s: 0.03                    # rad/s, smooth sign: full compensation above ~2 deg/s
+  dither_nm: [0.35, 0.15, 0.4, 0.12, 0.05, 0.08]   # 25 Hz torque dither while a joint is commanded to move (anti stick-slip)
+  dither_hz: 25.0
+  dither_v_on: 0.02             # rad/s: full dither above ~1 deg/s commanded, none when holding still
+
+cogging_comp:                  # cancel the motors' cogging torque (period 2.86 deg RS06, 2.59 deg RS00), tools/cogging_fit.py
+  enabled: true
+  gain: 1.0                    # fraction of the identified cogging torque cancelled (1.0 tested best, 2026-12-10)
+  file: cogging.yaml
+
+path:
+  blend: 1.0                   # 0 = stop at every pose, 1 = pass through intermediate poses (only pick/place/home stop)
+
+supervisor:
+  contact_thr_nm: [0.7, 0.7, 0.7, 0.4, 0.3, 0.3]   # Nm above deadband = touch (per joint; was 1.0 for all)
+  release_time_s: 1.5          # no touch this long -> resume task
+  stop_dist_m: 0.35            # human closer than this -> hold still
+  slow_dist_m: 1.00            # between stop & slow -> linear speed scaling
+  return_home_on_human_s: 8.0  # human stays in stop zone this long -> go home (only moves once scale > 0)
+  estop_tau_nm: [8, 8, 6, 3, 2, 1.5]   # |tau_ext| above this -> FLOAT (gravity comp only), latched
+  percept_timeout_s: 0.5       # perception enabled but no fresh frame -> treat as human in stop zone
+
+settle:                        # auto: wait at each waypoint until the arm is really there
+  ki: 1.5                      # 1/s, integral on position error (removes the stiction offset)
+  timeout_s: 3.0               # then move on anyway (printed)
+
+park:
+  speed: 0.3                   # rad/s, park / return-to-start speed
+
+waypoints:                     # joint-space (rad, URDF convention)
+  taught: false                # set true only after teaching ALL of these with `--stage guide`
+  rest:        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]   # folded on its stops - VERIFY in step 1
+  home:        [0.0, 0.3, 0.8, 0.0, 0.5, 0.0]   # placeholders below: NOT valid for the B601-RS
+  above_pick:  [0.4, 0.9, 1.3, 0.0, 0.6, 0.0]
+  pick:        [0.4, 1.1, 1.5, 0.0, 0.6, 0.0]
+  above_place: [-0.5, 0.9, 1.3, 0.0, 0.6, 0.0]
+  place:       [-0.5, 1.1, 1.5, 0.0, 0.6, 0.0]
+
+perception:
+  enabled: false               # needs a RealSense (none on dexstro yet: only a Brio 100 webcam, no depth)
+  model: yolov8n.pt
+  human_class: person
+  object_classes: [bottle, cup, cell phone]
+  retarget: false              # IK retarget of pick pose from camera (position-only IK: keep off until checked)
+  cam_to_base: [[1,0,0,0.4],[0,-1,0,0.0],[0,0,-1,0.6],[0,0,0,1]]   # CALIBRATE (hand-eye)

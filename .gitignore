@@ -1,0 +1,9 @@
+logs/
+__pycache__/
+media/mission.mp4
+media/mission_smooth.mp4
+media/mission_continuous.mp4
+media/mission_damped.mp4
+media/mission_fast.mp4
+media/mission_smooth_final.mp4
+media/final_push_response.mp4
