@@ -555,3 +555,19 @@ is what commercial cobots do. Uses:
 | `tools/cogging_fit.py` | fits `cogging.yaml` from a calibration sweep log |
 | `logs/` | run logs (`.npy`) |
 | `media/` | recordings |
+
+## Author
+
+**Arun M.**  
+*Head of AI Robotics & Developer Relations — GetSetRobotics*
+
+Contributed to the development, implementation, testing, and real-hardware validation of the sensorless impedance and admittance control system for the Seeed reBot B601-RS collaborative robot.
+
+**Key Contributions:**
+- Impedance and admittance control implementation.
+- Sensorless contact detection using a momentum observer.
+- Gravity model identification and compensation.
+- Hand-guiding and compliant robot interaction.
+- Collision detection and safety supervision.
+- Smooth trajectory planning and return-to-path behaviour.
+- Real-world testing, motor calibration, performance analysis, and technical documentation.
