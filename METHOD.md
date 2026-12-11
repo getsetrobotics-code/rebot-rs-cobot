@@ -17,7 +17,7 @@ Status (2026-12-10): working smoothly on the real arm. Final results, video and 
 
 ```mermaid
 flowchart TB
-    subgraph PC["dexstro: Python, 200 Hz loop"]
+    subgraph PC["GB10 PC: Python, 200 Hz loop"]
         WP["Taught waypoints<br/>(taught_poses.yaml)"] --> MP["Mission planner<br/>min-jerk trajectory, settle, gripper"]
         MP -->|"q_ref: where the arm should be"| SUP{"Supervisor<br/>AUTO / COMPLIANT / RETURN"}
         OBS["Momentum observer<br/>estimates the push: tau_ext"] --> ADM["Admittance<br/>M x'' + D x' + K x = tau_ext"]
@@ -42,7 +42,7 @@ Two loops are stacked:
 | Loop | Where | Rate | Job |
 |---|---|---|---|
 | **Impedance** (inner) | inside each motor (MIT mode) | ~kHz | behave like a spring-damper around `q_des`, carry the weight with `g(q)` |
-| **Admittance** (outer) | Python on dexstro | 200 Hz | move `q_des` when a push is felt |
+| **Admittance** (outer) | Python on the GB10 | 200 Hz | move `q_des` when a push is felt |
 
 ---
 

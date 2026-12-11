@@ -120,7 +120,7 @@ waypoints:                     # joint-space (rad, URDF convention)
   place:       [-0.5, 1.1, 1.5, 0.0, 0.6, 0.0]
 
 perception:
-  enabled: false               # needs a RealSense (none on dexstro yet: only a Brio 100 webcam, no depth)
+  enabled: false               # needs a RealSense (none on the robot computer yet: only a Brio 100 webcam, no depth)
   model: yolov8n.pt
   human_class: person
   object_classes: [bottle, cup, cell phone]

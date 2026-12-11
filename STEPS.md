@@ -1,6 +1,6 @@
 # reBot B601-RS: admittance + impedance on the real arm, step by step
 
-Folder: `~/admittance_cobot` on dexstro (git). The original files from `~/Downloads/admittance and impedance`
+Folder: `~/admittance_cobot` on the robot computer (git). The original files from `~/Downloads/admittance and impedance`
 are kept unchanged in `original/`. Python: `P=~/rebot-holoscan/.venv-holoscan/bin/python` (has motorbridge + pinocchio).
 
 ```

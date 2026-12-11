@@ -27,7 +27,7 @@ resumes; gripper picks and places the cube; no faults. Numbers: [section 10](#10
 ### What we used
 
 **Hardware**: Seeed reBot Arm **B601-RS** (RobStride **RS06** on base / shoulder / elbow, **RS00** on the wrist and
-gripper), a CANable flashed as **PCAN-USB** (`can0`, 1 Mbit/s), the **dexstro** computer (NVIDIA GB10), and a Logitech
+gripper), a CANable flashed as **PCAN-USB** (`can0`, 1 Mbit/s), an **NVIDIA GB10** computer (DGX Spark), and a Logitech
 **Brio 100** webcam for the videos (read through the shared `nwaves-cams` stream).
 
 **Software**: Python, one **200 Hz** control loop; Seeed's **motorbridge** driver (motor MIT mode); **Pinocchio** with
@@ -119,7 +119,7 @@ hand, coasts out when released, returns to its path and eases back in. More pict
 | Joints 4-6 (wrist pitch, wrist yaw, wrist roll) | RobStride **RS00** (14 Nm peak) |
 | Gripper | RobStride RS00, motor id 7 |
 | CAN adapter | CANable flashed with PCAN firmware = **PCAN-USB**, Linux `can0`, **1 Mbit/s** |
-| Computer | `dexstro` (NVIDIA GB10, Ubuntu, aarch64) |
+| Computer | NVIDIA GB10 (DGX Spark, Ubuntu, aarch64) |
 | Camera (recording only) | Logitech **Brio 100** USB webcam |
 
 CAN IDs: motors 1-7, host id `0xFD`. Joint angles use the URDF convention (all signs +1, zero = folded on the rest stops).
@@ -258,10 +258,10 @@ observer read up to ~1.4-1.7 Nm even with nobody touching. The mission therefore
 
 ## 5. Quick start
 
-On dexstro, arm folded on its rest, power on, you next to the arm.
+On the robot computer, arm folded on its rest, power on, you next to the arm.
 
 ```bash
-# after every reboot of dexstro (needs sudo):
+# after every reboot of the robot computer (needs sudo):
 sudo ip link set can0 up type can bitrate 1000000
 
 cd ~/admittance_cobot
@@ -340,7 +340,7 @@ ffmpeg -i media/mission.mp4 -vf "fps=10,scale=640:-1" media/mission.gif
 Camera source (`--camera`): by default the recorder reads the **nwaves-cams** stream
 `http://127.0.0.1:8792/cam/top.mjpg` (the Brio 100 shared through the NWaves camera service, many readers at once), so it
 never fights other programs for the webcam. `--camera 0` opens the webcam directly instead; that only works if nothing
-else holds `/dev/video0` (on dexstro `nwaves-cams` and the `rebot-teleop` container both do).
+else holds `/dev/video0` (on the development machine `nwaves-cams` and the `rebot-teleop` container both do).
 
 **Final push-response run** (2026-12-10 01:40, all fixes: accel-limited paths, S-curve ease-out on touch,
 coast-out on release, ease-in on resume; 2 missions, 9 pushes, pick/place within 0.3 deg, mission accelerations
@@ -524,7 +524,7 @@ is what commercial cobots do. Uses:
 - When a firm hand push arrives while the arm moves fast, the follow start can still reach ~200-300 deg/s^2 (the arm is
   following the hand); the ease-out is kept at 0.5 s on purpose so the arm stops within ~6 deg of a touch.
 - Joint-space paths between taught poses (no Cartesian straight lines, no obstacle avoidance).
-- Human detection (`perception.py`, RealSense + YOLO speed and separation monitoring) is written but not used: no depth camera on dexstro yet.
+- Human detection (`perception.py`, RealSense + YOLO speed and separation monitoring) is written but not used: no depth camera on the robot computer yet.
 - Gripper force is set by a fixed torque limit, no grasp detection yet.
 
 ---
