@@ -3,7 +3,7 @@
 backend: sim            # sim | motorbridge
 rate_hz: 200
 n_joints: 6
-urdf_path: "/home/dexstro/robots/rebotarm_ros2/third_party/reBotArm_control_py/urdf/RS/urdf/ReBot_Arm_RS.urdf"
+urdf_path: "<PATH_TO>/reBotArm_control_py/urdf/RS/urdf/ReBot_Arm_RS.urdf"   # set to your copy of the B601-RS URDF (Seeed reBotArm_control_py)
 ee_frame: "gripper_end" # (was "end_link": that frame does not exist in the RS URDF)
 gravity_model:                # identified on this arm 2026-12-08 from still poses (j2 0-77 deg, j3 0-56 deg)
   forearm_mass_scale: 1.497   # link3 is ~1.5x the URDF mass
